@@ -20,6 +20,16 @@ MCP client ─stdio─ browsr MCP server ─ws://127.0.0.1:8757─ native host �
 
 Requires node ≥ 22 (the MCP server uses the global WebSocket client).
 
+Install a release (the npm registry is no longer updated):
+
+```sh
+npm i -g https://github.com/mnott/Browsr/releases/latest/download/browsr.tgz
+```
+
+Update: `pai update --package @tekmidian/browsr`. The npm registry is no longer updated; releases come from GitHub.
+
+Or from a checkout:
+
 ```sh
 git clone <this repo> && cd browsr
 npm install
