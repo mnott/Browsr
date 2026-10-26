@@ -30,6 +30,7 @@ export const HOST_NAME = "com.browsr.bridge";
 const MANIFEST_NAME = `${HOST_NAME}.json`;
 const MCP_KEY = "browsr";
 const BACKUP_SUFFIX = ".bak-browsr";
+const LAUNCHER_NAME = "browsr-host-launcher.sh";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hostPath = join(packageRoot, "src", "host", "host.mjs");
@@ -75,6 +76,34 @@ export function buildHostManifest(extensionId: string, host: string = hostPath):
   };
 }
 
+/**
+ * Chrome starts native hosts with a minimal PATH (/usr/bin:/bin:...), so the
+ * `#!/usr/bin/env node` shebang of host.mjs cannot find node. The launcher pins
+ * the absolute node path chosen at install time.
+ */
+export function buildLauncherScript(nodePath: string, host: string = hostPath): string {
+  const q = (v: string) => `"${v.replace(/(["\\$`])/g, "\\$1")}"`;
+  return `#!/bin/sh\nexec ${q(nodePath)} ${q(host)} "$@"\n`;
+}
+
+/** Writes the launcher next to the manifest; returns its path. */
+export function writeHostLauncher(manifestDir: string, nodePath: string, host: string = hostPath): string {
+  mkdirSync(manifestDir, { recursive: true });
+  const launcher = join(manifestDir, LAUNCHER_NAME);
+  writeFileSync(launcher, buildLauncherScript(nodePath, host), { mode: 0o755 });
+  chmodSync(launcher, 0o755);
+  return launcher;
+}
+
+/** The node path a launcher script execs, or null if it cannot be parsed. */
+export function launcherNodePath(launcher: string): string | null {
+  try {
+    return /^exec "((?:[^"\\]|\\.)*)"/m.exec(readFileSync(launcher, "utf8"))?.[1]?.replace(/\\(.)/g, "$1") ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Writes (idempotently) the host manifest into `manifestDir`. */
 export function writeHostManifest(
   manifestDir: string,
@@ -84,7 +113,7 @@ export function writeHostManifest(
     throw new Error(`host script not found: ${manifest.path} — run npm run build / reinstall the package`);
   }
   mkdirSync(manifestDir, { recursive: true });
-  chmodSync(manifest.path, 0o755); // the manifest runs host.mjs via its shebang
+  chmodSync(manifest.path, 0o755); // Chrome executes it directly
   const manifestPath = join(manifestDir, MANIFEST_NAME);
   const existing = existsSync(manifestPath)
     ? (() => {
@@ -258,12 +287,15 @@ function install(opts: CliOptions): void {
   }
 
   // 1. Native host manifest
-  const manifest = buildHostManifest(extensionId);
-  const written = writeHostManifest(manifestDirFor(opts), manifest);
+  const manifestDir = manifestDirFor(opts);
+  if (!existsSync(hostPath)) fail(`host script not found: ${hostPath}`);
+  const launcher = writeHostLauncher(manifestDir, process.execPath);
+  const manifest = buildHostManifest(extensionId, launcher);
+  const written = writeHostManifest(manifestDir, manifest);
   console.log(
     c.ok(`${written.changed ? "wrote" : "unchanged"} ${written.path}`)
   );
-  console.log(c.dim(`  host:           ${manifest.path}`));
+  console.log(c.dim(`  host:           ${manifest.path} (node ${process.execPath})`));
   console.log(c.dim(`  allowed_origins: ${manifest.allowed_origins[0]}`));
 
   // 2. MCP registration
@@ -300,6 +332,7 @@ function uninstall(opts: CliOptions): void {
 
   const manifestDir = manifestDirFor(opts);
   const { path: manifestPath, removed } = removeHostManifest(manifestDir);
+  rmSync(join(manifestDir, LAUNCHER_NAME), { force: true });
 
   if (!removedRegistration && !removed) {
     console.log(c.warn("nothing registered — no changes made"));
@@ -360,6 +393,17 @@ function status(opts: CliOptions): void {
     }
     if (manifest?.path && !existsSync(manifest.path)) {
       console.log(c.bad(`  but the host script is gone: ${manifest.path} — reinstall`));
+    } else if (manifest?.path) {
+      const node = launcherNodePath(manifest.path);
+      if (node === null) {
+        console.log(c.warn(`  host is not a browsr launcher — Chrome's minimal PATH may not find node; reinstall`));
+      } else {
+        console.log(
+          existsSync(node)
+            ? c.ok(`launcher node: ${node}`)
+            : c.bad(`launcher node is gone: ${node} — run "browsr install" again`)
+        );
+      }
     }
   } else {
     console.log(c.bad(`no host manifest at ${manifestPath} — run "browsr install --extension-id <id>"`));
