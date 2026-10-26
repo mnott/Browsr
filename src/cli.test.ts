@@ -5,13 +5,15 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EXTENSION_ID_RE,
   HOST_NAME,
   buildHostManifest,
+  writeHostLauncher,
+  launcherNodePath,
   writeHostManifest,
   removeHostManifest,
   defaultManifestDir,
@@ -90,6 +92,13 @@ describe("native host manifest", () => {
     writeHostManifest(dest, buildHostManifest("abcdefghijklmnopqrstuvwxyz012345", fakeHost()));
     expect(removeHostManifest(dest)).toEqual({ path: join(dest, `${HOST_NAME}.json`), removed: true });
     expect(removeHostManifest(dest)).toEqual({ path: join(dest, `${HOST_NAME}.json`), removed: false });
+  });
+
+  it("writes an executable launcher pinning the absolute node path", () => {
+    const l = writeHostLauncher(join(tmp, "d"), "/opt/node bin/node", "/pkg/host.mjs");
+    expect(readFileSync(l, "utf8")).toBe('#!/bin/sh\nexec "/opt/node bin/node" "/pkg/host.mjs" "$@"\n');
+    expect(statSync(l).mode & 0o111).not.toBe(0);
+    expect(launcherNodePath(l)).toBe("/opt/node bin/node");
   });
 
   it("defaults to Chrome's user-level NativeMessagingHosts directory", () => {
