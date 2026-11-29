@@ -20,10 +20,11 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const HOST_NAME = "com.browsr.bridge";
@@ -36,6 +37,72 @@ const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hostPath = join(packageRoot, "src", "host", "host.mjs");
 const serverEntry = join(packageRoot, "dist", "index.js");
 const extensionDir = join(packageRoot, "extension");
+
+/**
+ * The stable checkout this package should be installed from — the repository
+ * root that owns the real git object store. A PAI worker worktree is a linked
+ * checkout that gets garbage-collected; registering paths into it silently
+ * kills the native host later (2026-11-29 incident).
+ */
+export function stableRepoPath(root: string = packageRoot): string {
+  try {
+    const gitdir = readFileSync(join(root, ".git"), "utf8").trim();
+    const match = /^gitdir:\s*(.+)$/.exec(gitdir);
+    if (!match) return root; // plain repo: this is the stable path
+    const gitdirPath = resolve(root, match[1]); // e.g. <repo>/.git/worktrees/<name>
+    const commonFile = join(gitdirPath, "commondir");
+    if (existsSync(commonFile)) {
+      return dirname(resolve(gitdirPath, readFileSync(commonFile, "utf8").trim())); // .git → repo root
+    }
+    // No commondir: <repo>/.git/worktrees/<name> is three levels below <repo>.
+    const idx = gitdirPath.lastIndexOf("/.git/");
+    return idx > 0 ? gitdirPath.slice(0, idx) : root;
+  } catch {
+    return packageRoot; // no git metadata at all — nothing to point at
+  }
+}
+
+/** True when this package lives inside a disposable PAI worker worktree. */
+export function isWorkerWorktree(root: string = packageRoot): boolean {
+  if (/\/\.pai[\/]logs[\/]workers[\/]worktrees[\/]/.test(root)) return true;
+  try {
+    // A linked git worktree has .git as a *file* ("gitdir: …"), not a directory.
+    const st = statSync(join(root, ".git"));
+    return st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rewrites the launcher when its exec target differs from `host` or that
+ * target no longer exists — the manifest alone can stay "unchanged" while a
+ * stale launcher points at a deleted path (2026-11-29 incident). Returns the
+ * previous exec target when one was rewritten, else null.
+ */
+export function ensureHostLauncher(
+  manifestDir: string,
+  nodePath: string,
+  host: string = hostPath
+): { launcher: string; updatedFrom: string | null } {
+  mkdirSync(manifestDir, { recursive: true });
+  const launcher = join(manifestDir, LAUNCHER_NAME);
+  let oldTarget: string | null = null;
+  if (existsSync(launcher)) {
+    const oldHost = launcherHostPath(launcher);
+    if (oldHost !== host || !existsSync(host)) {
+      oldTarget = oldHost ?? "(unparseable)";
+    }
+  }
+  if (oldTarget === null) {
+    // Nothing to rewrite unless the file is missing entirely.
+    if (!existsSync(launcher)) writeFileSync(launcher, buildLauncherScript(nodePath, host), { mode: 0o755 });
+  } else {
+    writeFileSync(launcher, buildLauncherScript(nodePath, host), { mode: 0o755 });
+  }
+  chmodSync(launcher, 0o755);
+  return { launcher, updatedFrom: oldTarget };
+}
 
 const c = {
   ok: (s: string) => `\x1b[32m✓\x1b[0m ${s}`,
@@ -99,6 +166,17 @@ export function writeHostLauncher(manifestDir: string, nodePath: string, host: s
 export function launcherNodePath(launcher: string): string | null {
   try {
     return /^exec "((?:[^"\\]|\\.)*)"/m.exec(readFileSync(launcher, "utf8"))?.[1]?.replace(/\\(.)/g, "$1") ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The host path a launcher script execs (second argument), or null if unparseable. */
+export function launcherHostPath(launcher: string): string | null {
+  try {
+    const m = /^exec "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"/m.exec(readFileSync(launcher, "utf8"));
+    if (!m) return null;
+    return m[2]!.replace(/\\(.)/g, "$1");
   } catch {
     return null;
   }
@@ -212,6 +290,7 @@ interface CliOptions {
   dest?: string;
   "chrome-dir"?: string;
   uninstall?: boolean;
+  "allow-worktree"?: boolean;
 }
 
 function parseOptions(argv: string[]): CliOptions {
@@ -222,6 +301,7 @@ function parseOptions(argv: string[]): CliOptions {
     else if (a === "--dest") opts.dest = argv[++i];
     else if (a === "--chrome-dir") opts["chrome-dir"] = argv[++i];
     else if (a === "--uninstall") opts.uninstall = true;
+    else if (a === "--allow-worktree") opts["allow-worktree"] = true;
     else if (a === "--help" || a === "-h") (opts as any).help = true;
     else {
       process.stderr.write(`unknown option: ${a}\n\n`);
@@ -267,6 +347,24 @@ function install(opts: CliOptions): void {
     process.exit(1);
   }
 
+  // A PAI worker worktree is a disposable linked checkout: it gets garbage-
+  // collected and every path registered from it becomes a dangling native-host
+  // target (2026-11-29 incident: Chrome could no longer start the host).
+  if (isWorkerWorktree(packageRoot) && !opts["allow-worktree"]) {
+    console.log(c.bad("refusing to install from a PAI worker worktree."));
+    console.log(c.dim(`  ${packageRoot}`));
+    console.log();
+    console.log("  Worker worktrees are temporary and get garbage-collected; the paths this");
+    console.log("  install would register (host manifest, launcher, MCP entry) would point at a");
+    console.log("  deleted checkout and Chrome could no longer start the native host.");
+    console.log();
+    console.log(c.bold("  Install from the stable repository instead:"));
+    console.log(`    cd ${stableRepoPath(packageRoot)} && npm run build && browsr install …`);
+    console.log();
+    console.log(c.dim("  (deliberate tests may override with --allow-worktree)"));
+    process.exit(1);
+  }
+
   if (!existsSync(serverEntry)) {
     fail(`dist/index.js is missing — run "npm run build" in ${packageRoot}`);
   }
@@ -289,12 +387,15 @@ function install(opts: CliOptions): void {
   // 1. Native host manifest
   const manifestDir = manifestDirFor(opts);
   if (!existsSync(hostPath)) fail(`host script not found: ${hostPath}`);
-  const launcher = writeHostLauncher(manifestDir, process.execPath);
+  const { launcher, updatedFrom } = ensureHostLauncher(manifestDir, process.execPath);
   const manifest = buildHostManifest(extensionId, launcher);
   const written = writeHostManifest(manifestDir, manifest);
   console.log(
     c.ok(`${written.changed ? "wrote" : "unchanged"} ${written.path}`)
   );
+  if (updatedFrom !== null) {
+    console.log(c.warn(`launcher updated (was ${updatedFrom})`));
+  }
   console.log(c.dim(`  host:           ${manifest.path} (node ${process.execPath})`));
   console.log(c.dim(`  allowed_origins: ${manifest.allowed_origins[0]}`));
 
@@ -391,18 +492,23 @@ function status(opts: CliOptions): void {
         console.log(c.warn("  the allowed origin does not look like a 32-char extension id"));
       }
     }
-    if (manifest?.path && !existsSync(manifest.path)) {
-      console.log(c.bad(`  but the host script is gone: ${manifest.path} — reinstall`));
-    } else if (manifest?.path) {
-      const node = launcherNodePath(manifest.path);
-      if (node === null) {
-        console.log(c.warn(`  host is not a browsr launcher — Chrome's minimal PATH may not find node; reinstall`));
+    if (manifest?.path) {
+      const hostTarget = launcherHostPath(manifest.path);
+      if (hostTarget === null || !existsSync(hostTarget)) {
+        // The launcher execs a host file that is gone — Chrome cannot start the
+        // bridge at all. Name the fix command explicitly.
+        console.log(c.bad(`  launcher target is missing: ${hostTarget ?? manifest.path} — run "browsr install --extension-id <id>" from the stable repository to repair it`));
       } else {
-        console.log(
-          existsSync(node)
-            ? c.ok(`launcher node: ${node}`)
-            : c.bad(`launcher node is gone: ${node} — run "browsr install" again`)
-        );
+        const node = launcherNodePath(manifest.path);
+        if (node === null) {
+          console.log(c.warn(`  host is not a browsr launcher — Chrome's minimal PATH may not find node; reinstall`));
+        } else {
+          console.log(
+            existsSync(node)
+              ? c.ok(`launcher node: ${node}`)
+              : c.bad(`launcher node is gone: ${node} — run "browsr install" again`)
+          );
+        }
       }
     }
   } else {
@@ -431,6 +537,8 @@ Options:
                         Chrome's user-level NativeMessagingHosts)
   --chrome-dir <dir>    non-default Chrome profile root
   --uninstall           with install: same as running "browsr uninstall"
+  --allow-worktree      allow installing from a PAI worker worktree (deliberate
+                        tests only; normally refused — see the install output)
   -h, --help            this help
 
 The MCP server itself is started by your MCP client, not by hand.
@@ -446,9 +554,15 @@ Usage:
 What it does:
   1. Writes ${MANIFEST_NAME} into Chrome's user-level NativeMessagingHosts
      directory, pointing at the bundled host with allowed_origins locked to
-     that one extension id.
+     that one extension id. The launcher script is rewritten whenever its exec
+     target differs or no longer exists, so a stale launcher cannot survive an
+     "unchanged" manifest.
   2. Registers "${MCP_KEY}" in ~/.claude.json (backup: .claude.json${BACKUP_SUFFIX}).
   3. Prints the remaining manual steps.
+
+Install refuses to run from a PAI worker worktree or an npx cache — both are
+disposable and would leave dangling registrations. Use --allow-worktree for
+deliberate tests.
 
 You need the extension id first:
 ${EXTENSION_LOAD_STEPS}

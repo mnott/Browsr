@@ -5,15 +5,21 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync as mkdirSyncSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EXTENSION_ID_RE,
   HOST_NAME,
   buildHostManifest,
+  buildLauncherScript,
   writeHostLauncher,
   launcherNodePath,
+  launcherHostPath,
+  ensureHostLauncher,
+  isWorkerWorktree,
+  stableRepoPath,
   writeHostManifest,
   removeHostManifest,
   defaultManifestDir,
@@ -30,6 +36,22 @@ let tmp: string;
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "browsr-cli-test-"));
 });
+
+/** Runs the CLI from `cwd` and captures exit code plus both streams. */
+function runCli(cwd: string, argv: string[]): { code: number; stdout: string; stderr: string } {
+  let stdout = "", stderr = "", code = 0;
+  try {
+    stdout = execFileSync("node", [join(cwd, "dist/cli.js"), ...argv], { cwd, encoding: "utf8" });
+  } catch (e: any) {
+    code = e.status ?? 1;
+    stdout = String(e.stdout ?? "");
+    stderr = String(e.stderr ?? "");
+  }
+  return { code, stdout, stderr };
+}
+
+/** Chrome's launcher file name, without importing the private constant. */
+const LAUNCHER_NAME = "browsr-host-launcher.sh";
 
 // A stand-in for the real host.mjs so writeHostManifest's existence check passes.
 function fakeHost(): string {
@@ -157,6 +179,92 @@ describe("MCP client registration", () => {
     const lone: Record<string, any> = { mcpServers: { browsr: mcpEntry() } };
     removeMcpRegistration(lone);
     expect(lone.mcpServers).toBeUndefined(); // no empty husk left behind
+  });
+});
+
+describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
+  it("isWorkerWorktree flags a PAI worker worktree path and a linked checkout", () => {
+    expect(isWorkerWorktree("/home/u/.pai/logs/workers/worktrees/20261026-210107-35947")).toBe(true);
+    const plain = join(tmp, "plain");
+    mkdirSyncSync(plain);
+    expect(isWorkerWorktree(plain)).toBe(false); // no .git at all → not a worktree
+    const linked = join(tmp, "linked");
+    mkdirSyncSync(linked);
+    writeFileSync(join(linked, ".git"), "gitdir: /home/u/repo/.git/worktrees/linked\n");
+    expect(isWorkerWorktree(linked)).toBe(true); // .git is a file → linked worktree
+  });
+
+  it("stableRepoPath resolves a linked checkout to the repository root", () => {
+    const linked = join(tmp, "linked");
+    mkdirSyncSync(linked);
+    const gitDir = join(tmp, "repo", ".git");
+    mkdirSyncSync(gitDir, { recursive: true });
+    writeFileSync(join(linked, ".git"), `gitdir: ${join(gitDir, "worktrees", "linked")}\n`);
+    expect(stableRepoPath(linked)).toBe(join(tmp, "repo"));
+  });
+
+  it("ensureHostLauncher rewrites a launcher whose exec target is dead, even when the manifest would be unchanged", () => {
+    const dest = join(tmp, "NMH");
+    const dead = join(tmp, "deleted-worktree", "src", "host", "host.mjs"); // never created
+    const live = fakeHost();
+    writeHostLauncher(dest, "/usr/bin/node", dead);
+    const { launcher, updatedFrom } = ensureHostLauncher(dest, "/usr/bin/node", live);
+    expect(updatedFrom).toBe(dead);
+    expect(launcherHostPath(launcher)).toBe(live);
+    // Second call: target already correct and exists → no rewrite reported.
+    expect(ensureHostLauncher(dest, "/usr/bin/node", live).updatedFrom).toBe(null);
+  });
+
+  it("launcherHostPath parses the exec target", () => {
+    const l = writeHostLauncher(join(tmp, "d"), "/node", "/pkg/host.mjs");
+    expect(launcherHostPath(l)).toBe("/pkg/host.mjs");
+    expect(launcherHostPath(join(tmp, "nope"))).toBe(null);
+  });
+
+  it("install refuses to run from a PAI worker worktree and names the stable repo", () => {
+    const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
+    mkdirSyncSync(fakePkg, { recursive: true });
+    writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
+    const out = runCli(".", ["install", "--extension-id", "abcdefghijklmnopqrstuvwxyz012345"]);
+    expect(out.code).toBe(1);
+    expect(out.stderr + out.stdout).toMatch(/refusing to install from a PAI worker worktree/);
+    expect(out.stderr + out.stdout).toMatch(/--allow-worktree/);
+  });
+
+  it("install proceeds with --allow-worktree (escape hatch)", () => {
+    const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
+    mkdirSyncSync(fakePkg, { recursive: true });
+    writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
+    const out = runCli(".", [
+      "install",
+      "--extension-id",
+      "abcdefghijklmnopqrstuvwxyz012345",
+      "--allow-worktree",
+      "--dest",
+      join(tmp, "NMH"),
+    ]);
+    expect(out.code).toBe(0);
+    expect(out.stdout).toMatch(/wrote .*com\.browsr\.bridge\.json/);
+  });
+
+  it("status flags a launcher whose target file is missing as an error with the fix command", () => {
+    const dest = join(tmp, "NMH");
+    const dead = join(tmp, "gc-deleted", "host.mjs");
+    writeHostLauncher(dest, process.execPath, dead);
+    writeHostManifest(dest, buildHostManifest("abcdefghijklmnopqrstuvwxyz012345", join(dest, LAUNCHER_NAME)));
+    const out = runCli(".", ["status", "--dest", dest]);
+    expect(out.stdout).toMatch(/launcher target is missing/);
+    expect(out.stdout).toMatch(/browsr install --extension-id <id>/);
+  });
+
+  it("status reports a healthy launcher as ok", () => {
+    const dest = join(tmp, "NMH-ok");
+    const live = fakeHost();
+    writeHostLauncher(dest, process.execPath, live);
+    writeHostManifest(dest, buildHostManifest("abcdefghijklmnopqrstuvwxyz012345", join(dest, LAUNCHER_NAME)));
+    const out = runCli(".", ["status", "--dest", dest]);
+    expect(out.stdout).not.toMatch(/launcher target is missing/);
+    expect(out.stdout).toMatch(/launcher node:/);
   });
 });
 
