@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { existsSync, mkdirSync as mkdirSyncSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   EXTENSION_ID_RE,
@@ -37,11 +37,21 @@ beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "browsr-cli-test-"));
 });
 
-/** Runs the CLI from `cwd` and captures exit code plus both streams. */
+/**
+ * Runs the CLI from `cwd` with HOME pointed at this test's temp dir. The CLI
+ * resolves ~/.claude.json via os.homedir() at call time, so without this the
+ * install/uninstall tests would register the browsr MCP entry into the real
+ * user config — pointing it at whichever checkout runs the tests (worker
+ * worktrees get garbage-collected; 2026-11-29 incident).
+ */
 function runCli(cwd: string, argv: string[]): { code: number; stdout: string; stderr: string } {
   let stdout = "", stderr = "", code = 0;
   try {
-    stdout = execFileSync("node", [join(cwd, "dist/cli.js"), ...argv], { cwd, encoding: "utf8" });
+    stdout = execFileSync("node", [join(cwd, "dist/cli.js"), ...argv], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, HOME: tmp },
+    });
   } catch (e: any) {
     code = e.status ?? 1;
     stdout = String(e.stdout ?? "");
@@ -265,6 +275,27 @@ describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
     const out = runCli(".", ["status", "--dest", dest]);
     expect(out.stdout).not.toMatch(/launcher target is missing/);
     expect(out.stdout).toMatch(/launcher node:/);
+  });
+
+  it("install with HOME isolation leaves the real ~/.claude.json untouched", () => {
+    const realConfig = join(process.env.HOME ?? homedir(), ".claude.json");
+    if (!existsSync(realConfig)) return; // nothing to protect on this machine
+    const before = readFileSync(realConfig);
+    const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
+    mkdirSyncSync(fakePkg, { recursive: true });
+    writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
+    const out = runCli(".", [
+      "install",
+      "--extension-id",
+      "abcdefghijklmnopqrstuvwxyz012345",
+      "--allow-worktree",
+      "--dest",
+      join(tmp, "NMH"),
+    ]);
+    expect(out.code).toBe(0);
+    // The registration must land in the isolated HOME, not the user's real one.
+    expect(out.stdout).toContain(join(tmp, ".claude.json"));
+    expect(readFileSync(realConfig)).toEqual(before);
   });
 });
 
