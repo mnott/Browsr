@@ -46,18 +46,26 @@ function nameMatches(a, b) {
   return first(ta) === first(tb) && last(ta) === last(tb);
 }
 
-/** Best result for the card, or null when absent or ambiguous. */
+const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`);
+
+/** Best result for the card, or null when absent or ambiguous. `nameOnly` is set when accepted without company evidence among several name hits. */
 export function matchResult(card, results) {
   const hits = (results ?? []).filter((r) => nameMatches(card?.name, r?.name));
   if (hits.length === 0) return null;
   if (hits.length === 1) return hits[0];
   const company = normName(card?.company);
-  if (!company) return null;
-  const first = company.split(" ").find((w) => w.length > 2) || company;
-  const by = (needle) => hits.filter((r) => normName(r.headline).includes(needle));
-  let c = by(company);
-  if (c.length === 0) c = by(first);
-  return c.length === 1 ? c[0] : null;
+  if (company) {
+    const first = company.split(" ").find((w) => w.length > 2) || company;
+    // substring also covers "chez X", "bei X", "@ X" and subsidiaries named "X ..."
+    const by = (needle) => hits.filter((r) => evidence(r).includes(needle));
+    let c = by(company);
+    if (c.length === 0) c = by(first);
+    if (c.length === 1) return c[0];
+    if (c.length > 1) return null;
+  }
+  const full = normName(card?.name);
+  const exact = hits.filter((r) => normName(r.name) === full);
+  return exact.length === 1 ? { ...exact[0], nameOnly: true } : null;
 }
 
 function selfcheck() {
@@ -84,6 +92,12 @@ function selfcheck() {
   eq("tokens", matchResult({ name: "Jose Maria Beispiel", company: "" }, [R("Jose Beispiel", "", "u2")])?.url, "u2");
   eq("ambig", matchResult({ name: "Jose Beispiel", company: "" }, [R("Jose Beispiel", "a", "u1"), R("Jose Beispiel", "b", "u2")]), null);
   eq("ambig-nocompany-evidence", matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("Jose Beispiel", "Dev at Bar", "u2")]), null);
+  const C = (name, headline, current, url) => ({ name, headline, current, url });
+  eq("chez", matchResult(card, [R("Jose Beispiel", "Director chez Acme Widgets", "u1"), R("Jose Beispiel", "Dev at Foo", "u2")])?.url, "u1");
+  eq("accent-upper", matchResult({ name: "Élodie Beispiel", company: "Acme Widgets" }, [R("Elodie Beispiel", "CTO at Acme Widgets", "u1"), R("Elodie Beispiel", "Dev at Foo", "u2")])?.url, "u1");
+  eq("current-subsidiary", matchResult(card, [C("Jose Beispiel", "Head CIO Office - Director at Other", "Current: Director at Acme Widgets Capital", "u1"), C("Jose Beispiel", "Dev at Foo", "", "u2")])?.url, "u1");
+  const nm = matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("José Beispiel Jr", "Dev at Bar", "u2"), R("Jose Maria Beispiel", "Dev", "u3")]);
+  eq("name-only", [nm?.url, nm?.nameOnly], ["u1", true]);
   eq("tie", matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("Jose Beispiel", "CTO at Acme Widgets GmbH", "u2")])?.url, "u2");
   eq("tie-first-word", matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("Jose Beispiel", "Engineer, Acme", "u2")])?.url, "u2");
   eq("tie-both", matchResult(card, [R("Jose Beispiel", "Acme A", "u1"), R("Jose Beispiel", "Acme B", "u2")]), null);

@@ -60,7 +60,7 @@ for (const c of queue) {
     const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
     if (hit.degree) set.push("--degree", String(hit.degree));
     if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
-    try { rolodex(set); log(`linked: ${key}`); } catch { log(`linkedin set failed: ${key}`); continue; }
+    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); } catch { log(`linkedin set failed: ${key}`); continue; }
     await sleep(30000 + Math.floor(Math.random() * 15000));
     const r = await bc.send("open_tab", { url: hit.url, active: false });
     tab = r.id ?? r.tabId;

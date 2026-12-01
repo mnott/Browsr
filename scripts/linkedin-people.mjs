@@ -33,9 +33,10 @@ function details(lines, names) {
     const next = idx.slice(k + 1).find((j) => j > i);
     const block = lines.slice(i + 1, next ?? Math.min(lines.length, i + 14));
     const mutLine = block.find((l) => /mutual connection/i.test(l));
-    const rest = block.filter((l) => l !== mutLine && !/^(Connect|Follow|Message|Save|Pending|Premium|Following|Status is .*)$/i.test(l) && !/^[•·]?\s*(1st|2nd|3rd)\+?(\s+degree connection)?$/i.test(l) && !/^[•·]$/.test(l));
+    const curLine = block.find((l) => /^(Current|Aktuell|Actuel)\s*:/i.test(l));
+    const rest = block.filter((l) => l !== mutLine && l !== curLine && !/^(Connect|Follow|Message|Save|Pending|Premium|Following|Status is .*)$/i.test(l) && !/^[•·]?\s*(1st|2nd|3rd)\+?(\s+degree connection)?$/i.test(l) && !/^[•·]$/.test(l));
     const degLine = block.find((l) => parseDegree(l) !== null && l.length < 40);
-    out.set(n, { degree: degLine ? parseDegree(degLine) : null, headline: rest[0] ?? "", location: rest[1] ?? "", mutuals: mutLine ? parseMutuals(mutLine) : [] });
+    out.set(n, { degree: degLine ? parseDegree(degLine) : null, headline: rest[0] ?? "", location: rest[1] ?? "", current: curLine ?? "", mutuals: mutLine ? parseMutuals(mutLine) : [] });
   });
   return out;
 }
@@ -73,7 +74,7 @@ export async function searchPeople(bc, urlOrTab) {
     return people.map((p) => {
       const d = det.get(p.name) ?? {};
       const img = imgs.find((i) => i.src && /^https?:/.test(i.src) && i.alt && normName(i.alt).includes(normName(p.name)));
-      return { name: p.name, url: p.url, degree: d.degree ?? null, headline: d.headline ?? "", location: d.location ?? "", mutuals: d.mutuals ?? [], thumb: img?.src ?? null };
+      return { name: p.name, url: p.url, degree: d.degree ?? null, headline: d.headline ?? "", location: d.location ?? "", current: d.current ?? "", mutuals: d.mutuals ?? [], thumb: img?.src ?? null };
     });
   } finally {
     if (own && tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
