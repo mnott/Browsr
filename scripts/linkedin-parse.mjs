@@ -30,7 +30,7 @@ export function parseMutuals(text) {
   if (!m) return [];
   const list = m[1].replace(/[,\s]*\b(?:is a|are|and)$/i, "").trim();
   return list
-    .split(/\s*,\s*|\s+and\s+/)
+    .split(/\s*,\s*|\s+(?:and|&)\s+/)
     .map((s) => s.replace(/^and\s+/i, "").trim())
     .filter((s) => s && !/^\d+\s+other/i.test(s) && !/^\d+$/.test(s));
 }
@@ -68,6 +68,55 @@ export function matchResult(card, results) {
   return exact.length === 1 ? { ...exact[0], nameOnly: true } : null;
 }
 
+const ACTION = /^(Connect|Follow|Message|Save|Pending|Premium|Following|Next|Previous|See all|Try Premium|Status is .*)$/i;
+const MUTUAL = /mutual connections?/i;
+const clean = (l) => String(l ?? "").replace(/\\"/g, '"').replace(/\s+View .*$/s, "").replace(/\s*[•·].*$/s, "").trim();
+
+/** Split a dom_snapshot yaml into listitem blocks of ordered {link,label,ref} / {text,value} entries. */
+export function listItems(yaml) {
+  const lines = String(yaml ?? "").split("\n");
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)- listitem\b/.exec(lines[i]);
+    if (!m) continue;
+    const ind = m[1].length, entries = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const ln = lines[j];
+      if (!ln.trim()) continue;
+      if (ln.search(/\S/) <= ind) break;
+      const l = /- link "((?:[^"\\]|\\.)*)"(?:\s*\[ref=(\w+)[\s\]])?/.exec(ln);
+      if (l) { entries.push({ link: true, label: clean(l[1]), ref: l[2] ?? null }); continue; }
+      const t = /- (?:text|paragraph|generic)(?:\s+"((?:[^"\\]|\\.)*)"|:\s*(.*))?\s*$/.exec(ln);
+      const v = t && (t[1] ?? t[2]);
+      if (v != null) { const val = v.replace(/^"|"$/g, "").replace(/\\"/g, '"').trim(); if (val) entries.push({ link: false, value: val }); }
+    }
+    items.push(entries);
+  }
+  return items;
+}
+
+/** Parse one listitem: name = inner name link (not the whole card text), degree, headline, location, current, mutuals. */
+export function parseItem(entries) {
+  const mutualLink = (e) => e.link && MUTUAL.test(e.label);
+  const nameCands = entries.filter((e) => e.link && e.label && !MUTUAL.test(e.label) && !ACTION.test(e.label) && e.label.length < 80);
+  const nameLink = nameCands[0] ?? null;
+  const name = nameLink?.label ?? "";
+  const texts = entries.filter((e) => !e.link).map((e) => e.value);
+  const degIdx = texts.findIndex((t) => /^[•·]?\s*[123](st|nd|rd)\+?(\s+degree connection)?$/i.test(t) || (/^[•·]\s*[123](st|nd|rd)/i.test(t)));
+  const degree = degIdx >= 0 ? parseDegree(texts[degIdx]) : null;
+  const curLine = texts.find((t) => /^(Current|Aktuell|Actuel)\s*:/i.test(t)) ?? "";
+  const mutText = texts.filter((t) => MUTUAL.test(t));
+  const rest = texts.slice(degIdx + 1).filter((t) => !MUTUAL.test(t) && t !== curLine && !ACTION.test(t) && !/^[•·&]$/.test(t) && normName(t) !== normName(name) && !/^(,|and|&|is a|are)$/i.test(t));
+  const hasMut = mutText.length > 0 || entries.some(mutualLink);
+  const mutuals = [];
+  const add = (n) => { if (n && !mutuals.includes(n)) mutuals.push(n); };
+  if (hasMut) {
+    for (const e of entries) if (e.link && e !== nameLink && e.label && !ACTION.test(e.label) && !MUTUAL.test(e.label) && !/^\d+ other/i.test(e.label)) add(e.label);
+    if (mutuals.length === 0) for (const t of [...mutText, ...entries.filter(mutualLink).map((e) => e.label)]) parseMutuals(t).forEach(add);
+  }
+  return { name, ref: nameLink?.ref ?? null, refs: nameCands.map((c) => c.ref).filter(Boolean), degree, headline: rest[0] ?? "", location: rest[1] ?? "", current: curLine, mutuals };
+}
+
 function selfcheck() {
   let bad = 0;
   const eq = (label, got, want) => {
@@ -101,6 +150,18 @@ function selfcheck() {
   eq("tie", matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("Jose Beispiel", "CTO at Acme Widgets GmbH", "u2")])?.url, "u2");
   eq("tie-first-word", matchResult(card, [R("Jose Beispiel", "Dev at Foo", "u1"), R("Jose Beispiel", "Engineer, Acme", "u2")])?.url, "u2");
   eq("tie-both", matchResult(card, [R("Jose Beispiel", "Acme A", "u1"), R("Jose Beispiel", "Acme B", "u2")]), null);
+  const yv = (nm, mut) => [
+    "- listitem [ref=s1]:", `  - link "${nm}" [ref=s2]`, '  - text: "• 2nd"', "  - text: Head of Things at Acme", "  - text: Berlin, Germany",
+    ...mut, "  - button \"Connect\" [ref=s9]"].join("\n");
+  const v1 = yv("Ana Beispiel", ['  - link "Max Mustermann" [ref=s3]', '  - link "Eva Muster" [ref=s4]', '  - text: "& are mutual connections"']);
+  const v2 = yv("Ana Beispiel", ['  - link "Max Mustermann" [ref=s3]', '  - text: is a mutual connection']);
+  const p1 = parseItem(listItems(v1)[0]), p2 = parseItem(listItems(v2)[0]);
+  eq("item-name", [p1.name, p1.ref], ["Ana Beispiel", "s2"]);
+  eq("item-deg", [p1.degree, p1.headline, p1.location], [2, "Head of Things at Acme", "Berlin, Germany"]);
+  eq("item-mut1", p1.mutuals, ["Max Mustermann", "Eva Muster"]);
+  eq("item-mut2", [p2.name, p2.mutuals], ["Ana Beispiel", ["Max Mustermann"]]);
+  eq("item-card-link", parseItem(listItems(["- listitem:", '  - link "Ana Beispiel Max Mustermann & are mutual connections" [ref=s1]:', '    - link "Ana Beispiel" [ref=s2]', '    - text: "• 2nd"', "    - text: Dev at Foo", "    - text: Bonn"].join("\n"))[0]).name, "Ana Beispiel");
+  eq("mut-amp", parseMutuals("Ana Beispiel & Max Mustermann are mutual connections"), ["Ana Beispiel", "Max Mustermann"]);
   if (bad) { console.error(`${bad} failed`); process.exit(1); }
   console.log("selfcheck ok");
 }

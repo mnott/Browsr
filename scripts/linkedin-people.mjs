@@ -5,7 +5,7 @@
 // Usage: node linkedin-people.mjs "<people-search-url>" | --tab <id>   (env BROWSR_DIST=<dir with bridge-client.js>)
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { normName, profileSlug, parseDegree, parseMutuals } from "./linkedin-parse.mjs";
+import { normName, profileSlug, parseDegree, parseMutuals, listItems, parseItem } from "./linkedin-parse.mjs";
 
 export const STOP = /(authwall|Sign in to see who you already know|Join LinkedIn to see|Let.s do a quick security check|security verification|We.ve restricted your account|account has been temporarily restricted|reached the commercial use limit|We noticed some unusual activity|Too many requests)/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -61,18 +61,33 @@ export async function searchPeople(bc, urlOrTab) {
     }
     const people = [];
     const seen = new Set();
-    for (const l of links.slice(0, 80)) {
-      const a = await bc.send("dom_attr", { tabId: tab, ref: l.ref, attrs: ["href"] });
-      const url = profileSlug(a?.attrs?.href);
+    for (const entries of listItems(snap.yaml)) {
+      const it = parseItem(entries);
+      if (!it.name) continue;
+      let url = null;
+      for (const ref of it.refs.slice(0, 3)) {
+        const a = await bc.send("dom_attr", { tabId: tab, ref, attrs: ["href"] });
+        url = profileSlug(a?.attrs?.href);
+        if (url) break;
+      }
       if (!url || seen.has(url)) continue;
       seen.add(url);
-      people.push({ name: l.name, url });
+      people.push({ ...it, url });
+    }
+    if (people.length === 0) {
+      for (const l of links.slice(0, 80)) {
+        const a = await bc.send("dom_attr", { tabId: tab, ref: l.ref, attrs: ["href"] });
+        const url = profileSlug(a?.attrs?.href);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        people.push({ name: l.name, url, fallback: true });
+      }
     }
     const imgs = (await bc.send("dom_images", { tabId: tab, minWidth: 30 })).images ?? [];
     const lines = text.split("\n").map((s) => s.trim()).filter(Boolean);
-    const det = details(lines, people.map((p) => p.name));
+    const det = details(lines, people.filter((p) => p.fallback).map((p) => p.name));
     return people.map((p) => {
-      const d = det.get(p.name) ?? {};
+      const d = p.fallback ? det.get(p.name) ?? {} : p;
       const img = imgs.find((i) => i.src && /^https?:/.test(i.src) && i.alt && normName(i.alt).includes(normName(p.name)));
       return { name: p.name, url: p.url, degree: d.degree ?? null, headline: d.headline ?? "", location: d.location ?? "", current: d.current ?? "", mutuals: d.mutuals ?? [], thumb: img?.src ?? null };
     });
