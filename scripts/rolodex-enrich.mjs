@@ -3,9 +3,10 @@
 // unambiguous match only, then `linkedin set` (url, degree, mutuals) and the profile photo via `photo set`.
 // Then, for the linked cards, the career history: /in/<slug>/details/experience/ -> <slug>.snap.txt (+ .txt) unless present,
 // parsed with the rolodex parser and imported (`import experience <json>`) once at the end. --no-experience skips this.
+// Linked cards without `experience:` are included in that pass; --experience-only runs only it (no search, no photo).
 // Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
 // Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] [SINCE=YYYY-MM-DD]
-//        node rolodex-enrich.mjs [--dry-run] [card.md ...]
+//        node rolodex-enrich.mjs [--dry-run] [--no-experience | --experience-only] [card.md ...]
 // Pace: one profile per 30-45 s. Log: <vault>/_sources/linkedin-experience/_enrich.log (slugs only, no names).
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
+import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
 import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson } from "./rolodex-experience.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -29,30 +31,31 @@ const PHOTOS = join(VAULT, "_attachments", "people");
 const log = (s) => { const l = `${new Date().toISOString()} ${s}`; console.log(l); if (!DRY) appendFileSync(LOG, l + "\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fileSlug = (f) => normName(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-const unq = (s) => s.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
 
 function readCard(f) {
   const p = join(VAULT, "Contacts", f);
-  const fm = /^---\n([\s\S]*?)\n---/.exec(readFileSync(p, "utf8"));
-  if (!fm) return null;
-  const get = (k) => { const m = new RegExp(`^${k}:[ \\t]*(.*)$`, "m").exec(fm[1]); return m ? unq(m[1]) : ""; };
-  const created = /^\d{4}-\d{2}-\d{2}/.exec(get("created"))?.[0] || statSync(p).birthtime.toISOString().slice(0, 10);
-  return { file: f, name: get("name") || f.replace(/\.md$/, ""), company: get("company"), hasLinkedin: /^linkedin:/m.test(fm[1]), created, out: fileSlug(f) };
+  const c = parseCard(readFileSync(p, "utf8"));
+  if (!c) return null;
+  return { ...c, file: f, name: c.name || f.replace(/\.md$/, ""), created: c.created || statSync(p).birthtime.toISOString().slice(0, 10), out: fileSlug(f) };
 }
 
 const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort();
-const queue = names.map(readCard).filter((c) => c && !c.hasLinkedin && (files.length || !SINCE || c.created >= SINCE));
+const EXPONLY = argv.includes("--experience-only");
+const NOEXP = argv.includes("--no-experience");
+const { search: queue, extra } = selectCandidates(names.map(readCard).filter(Boolean), { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
 console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}`);
-if (DRY) { for (const c of queue) console.log(`  ${c.file}`); process.exit(0); }
+console.log(`linked without experience: ${NOEXP ? 0 : extra.length}`);
+if (DRY) { for (const c of queue) console.log(`  ${c.file}`); if (!NOEXP) for (const e of extra) console.log(`  experience: ${e.key}`); process.exit(0); }
 mkdirSync(OUT, { recursive: true });
 mkdirSync(PHOTOS, { recursive: true });
-log(`candidates ${queue.length}`);
+log(`candidates ${queue.length}, experience-only ${NOEXP ? 0 : extra.length}`);
 
 const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
 const bc = await connect();
 let n = 0, drops = 0;
 const linked = [];
-const NOEXP = argv.includes("--no-experience");
+const linkedSlugs = new Set();
+let guard = false;
 for (const c of queue) {
   const key = c.out;
   let paced = true;
@@ -69,13 +72,13 @@ for (const c of queue) {
     const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
     if (hit.degree) set.push("--degree", String(hit.degree));
     if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
-    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) linked.push({ slug: sl, key }); } catch { log(`linkedin set failed: ${key}`); continue; }
+    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
     await sleep(30000 + Math.floor(Math.random() * 15000));
     const r = await bc.send("open_tab", { url: hit.url, active: false });
     tab = r.id ?? r.tabId;
     await sleep(9000);
     const pt = await bc.send("page_text", { tabId: tab });
-    if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); break; }
+    if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); guard = true; break; }
     const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
     const pick = pickPhoto(di.images ?? [], c.name);
     if (!pick) { log(`no photo: ${key}`); continue; }
@@ -89,7 +92,7 @@ for (const c of queue) {
     try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
     catch { log(`photo set failed: ${key}`); }
   } catch (e) {
-    if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); break; }
+    if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
     log(`error ${key}: ${e.message}`);
     if (/not connected/i.test(e.message)) {
       if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
@@ -106,12 +109,12 @@ for (const c of queue) {
   }
   if (paced) await sleep(30000 + Math.floor(Math.random() * 15000));
 }
-let stopped = false;
+let stopped = guard;
 let imported = 0;
 const fetched = [];
 if (!NOEXP) {
   const DIR = OUT;
-  for (const { slug, key } of linked) {
+  for (const { slug, key } of [...linked, ...extra.filter((e) => !linkedSlugs.has(e.slug))]) {
     if (stopped) break;
     try {
       const st = await fetchExperience(bc, DIR, slug);
