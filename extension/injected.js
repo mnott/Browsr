@@ -450,3 +450,88 @@ export function installConsoleHook() {
 export function readConsole() {
   return { entries: (window.__browsrConsole || []).slice(-500) };
 }
+
+/**
+ * Reads attributes of the element at a snapshot path — read-only, no eval, so
+ * it works on strict-CSP sites (LinkedIn). `attrs` names the attributes (or
+ * the live `currentSrc` property) to return. When the element is not itself an
+ * <img> (profile photos sit inside a link or button), the first descendant
+ * <img>'s values come back under `img`. data: URLs are truncated.
+ */
+export function readAttrsByPath(path, attrs) {
+  let el = document.documentElement;
+  if (!el) return { error: "stale ref — take a new snapshot" };
+  for (const i of path) {
+    const next = el.children[i];
+    if (!next) return { error: "stale ref — take a new snapshot" };
+    el = next;
+  }
+  if (!el || el.nodeType !== 1) return { error: "stale ref — take a new snapshot" };
+  const cap = (v) => {
+    const s = String(v ?? "");
+    return s.startsWith("data:") && s.length > 100 ? s.slice(0, 100) + "…" : s;
+  };
+  const getAttr = (node, name) =>
+    typeof node.getAttribute === "function"
+      ? node.getAttribute(name)
+      : Array.prototype.find.call(node.attributes || [], (x) => x.name === name)?.value;
+  const read = (node) => {
+    const out = {};
+    for (const a of attrs) {
+      if (a === "currentSrc") out[a] = cap(node.currentSrc);
+      else out[a] = cap(getAttr(node, a));
+    }
+    return out;
+  };
+  const tag = String(el.tagName || "").toLowerCase();
+  const result = { tag, attrs: read(el) };
+  if (tag !== "img" && typeof el.querySelector === "function") {
+    const img = el.querySelector("img");
+    if (img) result.img = read(img);
+  }
+  return result;
+}
+
+/**
+ * Lists the visible <img> elements of the page — read-only, no eval. Each
+ * entry: alt, src (the live currentSrc when set), rendered w/h, and `path`
+ * (child-index path from document.documentElement) so the caller can map it to
+ * the nearest snapshot ref. Images narrower than minWidth are left out.
+ */
+export function listImages(minWidth) {
+  const min = Number(minWidth) || 0;
+  const cap = (v) => {
+    const s = String(v ?? "");
+    return s.startsWith("data:") && s.length > 100 ? s.slice(0, 100) + "…" : s;
+  };
+  const pathOf = (node) => {
+    const path = [];
+    let cur = node;
+    while (cur && cur !== document.documentElement) {
+      const parent = cur.parentElement;
+      if (!parent) return null;
+      path.unshift(Array.prototype.indexOf.call(parent.children, cur));
+      cur = parent;
+    }
+    return path;
+  };
+  const getAttr = (node, name) =>
+    typeof node.getAttribute === "function"
+      ? node.getAttribute(name)
+      : Array.prototype.find.call(node.attributes || [], (x) => x.name === name)?.value;
+  const out = [];
+  for (const img of Array.from(document.querySelectorAll("img"))) {
+    const r = img.getBoundingClientRect();
+    const w = Math.round(r.width);
+    const h = Math.round(r.height);
+    if (w <= 0 || h <= 0 || w < min) continue;
+    out.push({
+      alt: String(getAttr(img, "alt") ?? ""),
+      src: cap(img.currentSrc || getAttr(img, "src")),
+      w,
+      h,
+      path: pathOf(img),
+    });
+  }
+  return { images: out };
+}

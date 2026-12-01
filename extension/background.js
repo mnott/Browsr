@@ -25,6 +25,8 @@ import {
   pressKeyByPath,
   evalInPage,
   readPageText,
+  readAttrsByPath,
+  listImages,
   installConsoleHook,
   readConsole,
 } from "./injected.js";
@@ -40,12 +42,13 @@ const HOST_NAME = "com.browsr.bridge";
  * showed new files on disk while serving old bytes.
  */
 export const VERSION = chrome.runtime.getManifest().version;
-export const BUILD = "2026-09-18.3";
+export const BUILD = "2026-12-01.1";
 
 /** Wire commands this build answers — the version command reports this list. */
 const COMMANDS = [
   "list_tabs", "open_tab", "select_tab", "close_tab", "snapshot", "click", "type",
   "select_option", "set_checked", "press", "page_text", "eval", "screenshot", "console_logs", "version",
+  "dom_attr", "dom_images",
 ];
 
 /** @type {chrome.runtime.Port|null} */
@@ -366,6 +369,38 @@ async function handleCommand(command, p) {
       const tabId = Number(p.tabId);
       const r = await execScript(tabId, readConsole, [], "MAIN").catch(() => null);
       return { entries: r?.entries ?? [] };
+    }
+
+    case "dom_attr": {
+      const tabId = Number(p.tabId);
+      const allowed = ["src", "href", "alt", "currentSrc"];
+      const attrs = Array.isArray(p.attrs) && p.attrs.length ? p.attrs.map(String) : ["src", "alt", "href"];
+      const bad = attrs.filter((a) => !allowed.includes(a));
+      if (bad.length) throw new Error(`dom_attr: unsupported attribute ${bad.join(", ")} (allowed: ${allowed.join(", ")})`);
+      const path = resolveRefPath(tabId, String(p.ref));
+      const r = await execScript(tabId, readAttrsByPath, [path, attrs]);
+      if (r?.error) throw new Error(r.error);
+      return { ref: String(p.ref), ...r };
+    }
+
+    case "dom_images": {
+      const tabId = Number(p.tabId);
+      const r = await execScript(tabId, listImages, [Number(p.minWidth) || 0]);
+      const refs = refMaps.get(tabId) ?? new Map();
+      // ref = nearest snapshot ref at or above the image (photos sit in links/buttons)
+      const refFor = (ipath) => {
+        if (!ipath) return null;
+        let best = null;
+        let bestLen = -1;
+        for (const [ref, rp] of refs) {
+          if (rp.length <= ipath.length && rp.length > bestLen && rp.every((v, i) => ipath[i] === v)) {
+            best = ref;
+            bestLen = rp.length;
+          }
+        }
+        return best;
+      };
+      return { images: (r.images ?? []).map(({ path, ...rest }) => ({ ...rest, ref: refFor(path) })) };
     }
 
     case "version":

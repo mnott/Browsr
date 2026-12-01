@@ -1,0 +1,109 @@
+// Slow, read-only LinkedIn profile-photo fetcher over the browsr bridge.
+// For every Rolodex card with `linkedin:` and no `photo:`: opens /in/<slug>/, reads the profile
+// photo URL with dom_images (content-script DOM read, CSP-safe), downloads it, writes a JPEG (max 400 px)
+// to <vault>/_attachments/people/<card-file-slug>.jpg and adds `photo:` + `photo_source: linkedin` to the card.
+// Stops on login wall, security check or rate-limit text. No clicks, no typing, only opens the profile URL.
+// Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
+// Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+
+const VAULT = process.env.ROLODEX_VAULT;
+if (!VAULT) { console.error("set ROLODEX_VAULT to the vault path"); process.exit(2); }
+const DIST = process.env.BROWSR_DIST || fileURLToPath(new URL("../dist", import.meta.url));
+const OUT = join(VAULT, "_sources", "linkedin-experience");
+const LOG = join(OUT, "_photos.log");
+const PHOTOS = join(VAULT, "_attachments", "people");
+const DRY = process.argv.includes("--dry-run");
+const MAX = Number(process.argv.slice(2).find((a) => /^\d+$/.test(a)) || 150);
+const log = (s) => { const l = `${new Date().toISOString()} ${s}`; console.log(l); if (!DRY) appendFileSync(LOG, l + "\n"); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const norm = (s) => String(s).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const fileSlug = (f) => norm(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+const cards = [];
+for (const f of readdirSync(join(VAULT, "Contacts"))) {
+  if (!f.endsWith(".md")) continue;
+  const t = readFileSync(join(VAULT, "Contacts", f), "utf8");
+  const fm = /^---\n([\s\S]*?)\n---/.exec(t);
+  if (!fm) continue;
+  const m = /^linkedin: (https?:\/\/[^\s]*linkedin\.com\/in\/([^/\s?#]+))/m.exec(fm[1]);
+  if (!m || /^photo:/m.test(fm[1])) continue;
+  const nm = /^name: "?(.*?)"?\s*$/m.exec(fm[1]);
+  const name = nm ? nm[1] : f.replace(/\.md$/, "");
+  const slug = decodeURIComponent(m[2]).replace(/\/$/, "");
+  cards.push({ file: f, slug, name, out: fileSlug(f) });
+}
+console.log(`candidates (linkedin, no photo): ${cards.length}, this run max ${MAX}`);
+if (DRY) process.exit(0);
+mkdirSync(OUT, { recursive: true });
+mkdirSync(PHOTOS, { recursive: true });
+log(`candidates ${cards.length}, this run max ${MAX}`);
+
+const { BridgeClient } = await import(pathToFileURL(join(DIST, "bridge-client.js")).href);
+const bc = new BridgeClient();
+const STOP = /(authwall|Sign in to see who you already know|Join LinkedIn to see|Let.s do a quick security check|security verification|We.ve restricted your account|account has been temporarily restricted|reached the commercial use limit|We noticed some unusual activity|Too many requests)/i;
+
+/** Profile photo = img whose alt matches the card name, served from licdn profile-displayphoto, not a ghost/data placeholder. */
+function pickPhoto(images, name) {
+  const n = norm(name);
+  const ok = (i) => i.src && !/^data:/.test(i.src) && !/ghost/i.test(i.src) && /media\.licdn\.com/.test(i.src) && /profile-displayphoto/.test(i.src);
+  const named = images.filter((i) => ok(i) && i.alt && (norm(i.alt).includes(n) || n.includes(norm(i.alt))));
+  named.sort((a, b) => (b.w || 0) - (a.w || 0));
+  return named[0];
+}
+
+function setFrontmatter(file, rel) {
+  const p = join(VAULT, "Contacts", file);
+  const t = readFileSync(p, "utf8");
+  const m = /^---\n[\s\S]*?\n(---)/.exec(t);
+  if (!m || /^photo:/m.test(m[0])) return false;
+  const at = m.index + m[0].length - 3;
+  writeFileSync(p, t.slice(0, at) + `photo: ${rel}\nphoto_source: linkedin\n` + t.slice(at));
+  return true;
+}
+
+let n = 0, drops = 0;
+for (const c of cards.slice(0, MAX)) {
+  const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
+  let tab;
+  let paced = true;
+  try {
+    const r = await bc.send("open_tab", { url, active: false });
+    tab = r.id ?? r.tabId;
+    await sleep(9000);
+    const pt = await bc.send("page_text", { tabId: tab });
+    if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${c.slug}`); break; }
+    const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
+    const pick = pickPhoto(di.images ?? [], c.name);
+    if (!pick) { log(`no photo: ${c.slug}`); continue; }
+    const res = await fetch(pick.src);
+    if (!res.ok) { log(`download ${res.status}: ${c.slug}`); continue; }
+    const raw = join(PHOTOS, `${c.out}.raw`);
+    const jpg = join(PHOTOS, `${c.out}.jpg`);
+    writeFileSync(raw, Buffer.from(await res.arrayBuffer()));
+    try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
+    finally { try { unlinkSync(raw); } catch {} }
+    if (setFrontmatter(c.file, `_attachments/people/${c.out}.jpg`)) { n++; log(`ok ${n}: ${c.slug}`); }
+  } catch (e) {
+    log(`error ${c.slug}: ${e.message}`);
+    if (/not connected/i.test(e.message)) {
+      if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
+      log("bridge not connected, waiting 90 s");
+      paced = false;
+      await sleep(90000);
+    } else if (/No current window/i.test(e.message)) {
+      try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
+      paced = false;
+      await sleep(5000);
+    }
+  } finally {
+    if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
+  }
+  if (paced) await sleep(20000 + Math.floor(Math.random() * 20000));
+}
+log(`run end: ${n} saved`);
+bc.close();
+process.exit(0);

@@ -227,6 +227,33 @@ export const BROWSER_TOOLS: BrowserToolDef[] = [
     format: (result) => String(asRecord(result).text ?? ""),
   },
   {
+    name: "dom_attr",
+    description:
+      "Read-only: return attributes of the element behind a [ref=sN] from the latest dom_snapshot " +
+      "(attrs: src, href, alt, currentSrc; default src, alt, href). When the ref is a link/button wrapping an " +
+      "image, the first inner <img>'s values come back under 'img'. A content-script DOM read, not page eval, " +
+      "so strict-CSP sites (LinkedIn) work; dom_snapshot itself carries no img src.",
+    shape: {
+      tab: tabSchema,
+      ref: z.string().describe("Ref id from dom_snapshot, e.g. s3."),
+      attrs: z.array(z.enum(["src", "href", "alt", "currentSrc"])).optional().describe("Attributes to read (default src, alt, href)."),
+    },
+    command: "dom_attr",
+    toParams: (a) => ({ tabId: a.tab, ref: a.ref, ...(a.attrs !== undefined ? { attrs: a.attrs } : {}) }),
+  },
+  {
+    name: "dom_images",
+    description:
+      "Read-only: list the visible <img> elements of a tab as [{alt, src, w, h, ref}] (ref = nearest snapshot ref " +
+      "at or above the image, or null). minWidth drops small images. A content-script DOM read, CSP-safe.",
+    shape: {
+      tab: tabSchema,
+      minWidth: z.number().optional().describe("Only images at least this many px wide."),
+    },
+    command: "dom_images",
+    toParams: (a) => ({ tabId: a.tab, ...(a.minWidth !== undefined ? { minWidth: a.minWidth } : {}) }),
+  },
+  {
     name: "eval_js",
     description: "Evaluate JavaScript in a tab and return the JSON-safe result. Awaits promises.",
     shape: {

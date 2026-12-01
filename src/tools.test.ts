@@ -49,7 +49,7 @@ async function connectedPair(bridge: { send: (c: string, p?: Record<string, unkn
 // ---------------------------------------------------------------------------
 
 describe("browser MCP tool → wire command mapping", () => {
-  it("exposes exactly the 15 tools", () => {
+  it("exposes exactly the 17 tools", () => {
     expect(BROWSER_TOOLS.map((t) => t.name)).toEqual([
       "browsr_version",
       "tabs_list",
@@ -63,6 +63,8 @@ describe("browser MCP tool → wire command mapping", () => {
       "dom_set_checked",
       "dom_press",
       "page_text",
+      "dom_attr",
+      "dom_images",
       "eval_js",
       "tab_screenshot",
       "console_logs",
@@ -87,6 +89,10 @@ describe("browser MCP tool → wire command mapping", () => {
     ["dom_press", { tab: 3, key: "enter", ref: "s2" }, "press", { tabId: 3, key: "enter", ref: "s2" }],
     ["dom_press", { tab: 3, key: "a" }, "press", { tabId: 3, key: "a" }],
     ["page_text", { tab: 3 }, "page_text", { tabId: 3 }],
+    ["dom_attr", { tab: 3, ref: "s2" }, "dom_attr", { tabId: 3, ref: "s2" }],
+    ["dom_attr", { tab: 3, ref: "s2", attrs: ["src"] }, "dom_attr", { tabId: 3, ref: "s2", attrs: ["src"] }],
+    ["dom_images", { tab: 3 }, "dom_images", { tabId: 3 }],
+    ["dom_images", { tab: 3, minWidth: 100 }, "dom_images", { tabId: 3, minWidth: 100 }],
     ["eval_js", { tab: 3, code: "1 + 1" }, "eval", { tabId: 3, code: "1 + 1" }],
     ["tab_screenshot", { tab: 3 }, "screenshot", { tabId: 3 }],
     ["console_logs", { tab: 3 }, "console_logs", { tabId: 3 }],
@@ -121,6 +127,8 @@ describe("browser MCP tool → wire command mapping", () => {
       "dom_set_checked",
       "dom_press",
       "page_text",
+      "dom_attr",
+      "dom_images",
       "eval_js",
       "tab_screenshot",
       "console_logs",

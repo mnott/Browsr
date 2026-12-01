@@ -572,6 +572,38 @@ describe("scripting-based DOM handlers (fake DOM, real injected functions)", () 
     expect(reply).toEqual({ id: 14, ok: true, result: { base64: "QUJD" } });
   });
 
+  it("dom_attr reads href/alt of the element behind a ref, rejects unsupported attrs", async () => {
+    await sendCommand({ id: 60, command: "snapshot", tabId: TAB });
+    const ok = await sendCommand({ id: 61, command: "dom_attr", tabId: TAB, ref: "s1", attrs: ["href", "alt"] });
+    expect(ok).toEqual({ id: 61, ok: true, result: { ref: "s1", tag: "a", attrs: { href: "https://example.com/", alt: "" } } });
+    const bad = await sendCommand({ id: 62, command: "dom_attr", tabId: TAB, ref: "s1", attrs: ["onclick"] });
+    expect(bad.ok).toBe(false);
+    const stale = await sendCommand({ id: 63, command: "dom_attr", tabId: TAB, ref: "s99" });
+    expect(stale.ok).toBe(false);
+  });
+
+  it("dom_images lists visible images and maps each to the nearest ref", async () => {
+    await sendCommand({ id: 64, command: "snapshot", tabId: TAB });
+    const doc = (globalThis as unknown as { document: Record<string, unknown> }).document;
+    const img = makeEl("IMG", { alt: "Jane Doe", src: "https://media.licdn.com/dms/image/x/profile-displayphoto-shrink_200_200/a" });
+    anchor.appendChild(img); // img inside the link -> ref s1
+    (img as unknown as Record<string, unknown>).parentElement = anchor;
+    (img as unknown as Record<string, unknown>).getBoundingClientRect = () => ({ x: 0, y: 0, width: 200, height: 200 });
+    (anchor as unknown as Record<string, unknown>).parentElement = body;
+    (body as unknown as Record<string, unknown>).parentElement = html;
+    doc.querySelectorAll = () => [img];
+    try {
+      const reply = await sendCommand({ id: 65, command: "dom_images", tabId: TAB, minWidth: 100 });
+      expect(reply.result).toEqual({
+        images: [{ alt: "Jane Doe", src: "https://media.licdn.com/dms/image/x/profile-displayphoto-shrink_200_200/a", w: 200, h: 200, ref: "s1" }],
+      });
+    } finally {
+      delete doc.querySelectorAll;
+      anchor.children.pop();
+      anchor.childNodes.pop();
+    }
+  });
+
   it("reads back console entries captured by the hook", async () => {
     fakeConsole.error("boom", { a: 1 });
     const reply = await sendCommand({ id: 15, command: "console_logs", tabId: TAB });
@@ -631,7 +663,7 @@ describe("version instrumentation", () => {
     expect(reply).toMatchObject({ id: 50, ok: true, result: { version: VERSION, build: BUILD } });
     const commands = (reply.result as { commands: string[] }).commands;
     expect(commands).toEqual(expect.arrayContaining([
-      "snapshot", "click", "type", "select_option", "set_checked", "press", "page_text", "eval", "version",
+      "snapshot", "click", "type", "select_option", "set_checked", "press", "page_text", "eval", "version", "dom_attr", "dom_images",
     ]));
   });
 
