@@ -3,6 +3,7 @@
 // photo URL with dom_images (content-script DOM read, CSP-safe), downloads it, writes a JPEG (max 400 px)
 // to <vault>/_attachments/people/<card-file-slug>.jpg and adds `photo:` + `photo_source: linkedin` to the card.
 // Stops on login wall, security check or rate-limit text. No clicks, no typing, only opens the profile URL.
+// Optional ROLODEX_DIR=<rolodex repo>: use its `photo set` CLI so the card shows the photo at once.
 // Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
 // Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
 // Slugs already logged as "no photo: <slug>" are skipped unless RETRY_NO_PHOTO=1.
@@ -66,6 +67,18 @@ function setFrontmatter(file, rel) {
   return true;
 }
 
+// With ROLODEX_DIR set, the rolodex CLI writes frontmatter and the card photo block in one go.
+function setPhoto(c, rel) {
+  const dir = process.env.ROLODEX_DIR;
+  if (dir) {
+    try {
+      execFileSync("bun", ["src/cli.ts", "photo", "set", "--vault", VAULT, "--file", c.file, "--path", rel, "--source", "linkedin"], { cwd: dir, stdio: "ignore" });
+      return true;
+    } catch { log(`photo set failed: ${c.slug}`); }
+  }
+  return setFrontmatter(c.file, rel);
+}
+
 let n = 0, drops = 0;
 for (const c of queue.slice(0, MAX)) {
   const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
@@ -87,7 +100,7 @@ for (const c of queue.slice(0, MAX)) {
     writeFileSync(raw, Buffer.from(await res.arrayBuffer()));
     try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
     finally { try { unlinkSync(raw); } catch {} }
-    if (setFrontmatter(c.file, `_attachments/people/${c.out}.jpg`)) { n++; log(`ok ${n}: ${c.slug}`); }
+    if (setPhoto(c, `_attachments/people/${c.out}.jpg`)) { n++; log(`ok ${n}: ${c.slug}`); }
   } catch (e) {
     log(`error ${c.slug}: ${e.message}`);
     if (/not connected/i.test(e.message)) {
