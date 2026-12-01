@@ -5,3 +5,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | File | Class | Evidence |
 | --- | --- | --- |
 | src/rolodex-candidates.test.ts | a | candidate selection for rolodex-enrich default and --experience-only modes |
+| src/rolodex-experience.test.ts | a | error page stored as experience snapshot made profiles skipped forever (2026-12-01 run, 10 of 21) |

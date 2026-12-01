@@ -1,6 +1,6 @@
 // Experience step of rolodex-enrich: slug <-> snapshot path logic, read-only experience page fetch, JSON build + import.
 // Self-check (no network): node rolodex-experience.mjs --self-check
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, writeFileSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -23,10 +23,32 @@ export function snapPaths(dir, slug) {
 
 export const experienceUrl = (slug) => `${LI_PREFIX}${encodeURIComponent(slug)}/details/experience/`;
 
-/** Open /in/<slug>/details/experience/ read-only, save snapshot + text unless present. Returns "saved"|"present"|"noexp". Throws {stop} on guard text. */
-export async function fetchExperience(bc, dir, slug) {
+/** Classify experience page text: "error" (LinkedIn error/empty state), "noexp" (real profile, no experience section), "ok". */
+export function classifyPage(t) {
+  const x = String(t ?? "");
+  const hasExp = /^\s*Experience\s*$/m.test(x);
+  const errPhrase = /something went wrong/i.test(x) || (/refresh the page/i.test(x) && /try again/i.test(x));
+  if (x.trim().length < 80 || (errPhrase && !hasExp)) return "error";
+  return hasExp ? "ok" : "noexp";
+}
+
+/** True if the existing text/snapshot pair is a real page (not an error page). */
+export function snapshotIsReal(dir, slug) {
   const { snap, text } = snapPaths(dir, slug);
-  if (existsSync(snap)) return "present";
+  if (!existsSync(snap)) return false;
+  if (!existsSync(text)) return true;
+  const t = readFileSync(text, "utf8").replace(/^#NOEXPERIENCE\s*/, "");
+  return classifyPage(t) !== "error";
+}
+
+/** Move bad snapshot files for a slug into <dir>/_bad/. */
+export function quarantine(dir, slug) {
+  const bad = join(dir, "_bad");
+  mkdirSync(bad, { recursive: true });
+  for (const f of Object.values(snapPaths(dir, slug))) if (existsSync(f)) renameSync(f, join(bad, f.slice(dir.length + 1)));
+}
+
+async function loadOnce(bc, slug) {
   const r = await bc.send("open_tab", { url: experienceUrl(slug), active: false });
   const tab = r.id ?? r.tabId;
   try {
@@ -35,13 +57,30 @@ export async function fetchExperience(bc, dir, slug) {
     const t = String(pt.text ?? pt ?? "");
     if (STOP.test(t)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
     const s = await bc.send("snapshot", { tabId: tab });
-    const yaml = String(s.yaml ?? "");
-    writeFileSync(text, t);
-    writeFileSync(snap, yaml);
-    return "saved";
+    return { t, yaml: String(s.yaml ?? "") };
   } finally {
     try { await bc.send("close_tab", { tabId: tab }); } catch {}
   }
+}
+
+/** Open /in/<slug>/details/experience/ read-only, save snapshot + text unless a real one is present. Returns "saved"|"present"|"noexp"|"error". Error pages are never saved. Throws {stop} on guard text. */
+export async function fetchExperience(bc, dir, slug, wait = () => sleep(20000 + Math.floor(Math.random() * 20000))) {
+  const { snap, text } = snapPaths(dir, slug);
+  if (existsSync(snap)) {
+    if (snapshotIsReal(dir, slug)) return "present";
+    quarantine(dir, slug);
+  }
+  let p = await loadOnce(bc, slug);
+  let kind = classifyPage(p.t);
+  if (kind === "error") {
+    await wait();
+    p = await loadOnce(bc, slug);
+    kind = classifyPage(p.t);
+    if (kind === "error") return "error";
+  }
+  writeFileSync(text, kind === "noexp" ? `#NOEXPERIENCE\n${p.t}` : p.t);
+  writeFileSync(snap, p.yaml);
+  return kind === "noexp" ? "noexp" : "saved";
 }
 
 /** Parse the given slugs' snapshots with the rolodex parser (bun) into a JSON file; returns record count. */

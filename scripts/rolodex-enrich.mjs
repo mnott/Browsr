@@ -119,8 +119,8 @@ if (!NOEXP) {
     try {
       const st = await fetchExperience(bc, DIR, slug);
       log(`experience ${st}: ${key}`);
-      fetched.push(slug);
-      if (st === "saved") await sleep(30000 + Math.floor(Math.random() * 15000));
+      if (st !== "error") fetched.push(slug);
+      if (st === "saved" || st === "error") await sleep(30000 + Math.floor(Math.random() * 15000));
     } catch (e) {
       if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
       else {
