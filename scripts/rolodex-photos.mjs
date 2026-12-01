@@ -9,6 +9,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, un
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { pickPhoto } from "./rolodex-pick.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 if (!VAULT) { console.error("set ROLODEX_VAULT to the vault path"); process.exit(2); }
@@ -45,15 +46,6 @@ log(`candidates ${cards.length}, this run max ${MAX}`);
 const { BridgeClient } = await import(pathToFileURL(join(DIST, "bridge-client.js")).href);
 const bc = new BridgeClient();
 const STOP = /(authwall|Sign in to see who you already know|Join LinkedIn to see|Let.s do a quick security check|security verification|We.ve restricted your account|account has been temporarily restricted|reached the commercial use limit|We noticed some unusual activity|Too many requests)/i;
-
-/** Profile photo = img whose alt matches the card name, served from licdn profile-displayphoto, not a ghost/data placeholder. */
-function pickPhoto(images, name) {
-  const n = norm(name);
-  const ok = (i) => i.src && !/^data:/.test(i.src) && !/ghost/i.test(i.src) && /media\.licdn\.com/.test(i.src) && /profile-displayphoto/.test(i.src);
-  const named = images.filter((i) => ok(i) && i.alt && (norm(i.alt).includes(n) || n.includes(norm(i.alt))));
-  named.sort((a, b) => (b.w || 0) - (a.w || 0));
-  return named[0];
-}
 
 function setFrontmatter(file, rel) {
   const p = join(VAULT, "Contacts", file);
