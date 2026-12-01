@@ -1,6 +1,8 @@
 // Slow, read-only LinkedIn enrichment of new Rolodex cards over the browsr bridge.
 // For each card without `linkedin:` (created >= SINCE, or the named cards): people-search by name + company,
 // unambiguous match only, then `linkedin set` (url, degree, mutuals) and the profile photo via `photo set`.
+// Then, for the linked cards, the career history: /in/<slug>/details/experience/ -> <slug>.snap.txt (+ .txt) unless present,
+// parsed with the rolodex parser and imported (`import experience <json>`) once at the end. --no-experience skips this.
 // Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
 // Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] [SINCE=YYYY-MM-DD]
 //        node rolodex-enrich.mjs [--dry-run] [card.md ...]
@@ -12,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
+import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson } from "./rolodex-experience.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 const RDIR = process.env.ROLODEX_DIR;
@@ -48,6 +51,8 @@ log(`candidates ${queue.length}`);
 const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
 const bc = await connect();
 let n = 0, drops = 0;
+const linked = [];
+const NOEXP = argv.includes("--no-experience");
 for (const c of queue) {
   const key = c.out;
   let paced = true;
@@ -64,7 +69,7 @@ for (const c of queue) {
     const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
     if (hit.degree) set.push("--degree", String(hit.degree));
     if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
-    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); } catch { log(`linkedin set failed: ${key}`); continue; }
+    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) linked.push({ slug: sl, key }); } catch { log(`linkedin set failed: ${key}`); continue; }
     await sleep(30000 + Math.floor(Math.random() * 15000));
     const r = await bc.send("open_tab", { url: hit.url, active: false });
     tab = r.id ?? r.tabId;
@@ -101,6 +106,37 @@ for (const c of queue) {
   }
   if (paced) await sleep(30000 + Math.floor(Math.random() * 15000));
 }
-log(`run end: ${n} photos saved`);
+let stopped = false;
+let imported = 0;
+const fetched = [];
+if (!NOEXP) {
+  const DIR = OUT;
+  for (const { slug, key } of linked) {
+    if (stopped) break;
+    try {
+      const st = await fetchExperience(bc, DIR, slug);
+      log(`experience ${st}: ${key}`);
+      fetched.push(slug);
+      if (st === "saved") await sleep(30000 + Math.floor(Math.random() * 15000));
+    } catch (e) {
+      if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
+      else {
+        log(`experience error ${key}: ${e.message}`);
+        if (/not connected/i.test(e.message)) break;
+        await sleep(30000 + Math.floor(Math.random() * 15000));
+      }
+    }
+  }
+  const have = fetched.filter((s) => existsSync(snapPaths(DIR, s).snap));
+  if (have.length) {
+    try {
+      const jf = join(OUT, "_enrich-experience.json");
+      imported = buildJson(RDIR, DIR, have, jf);
+      if (imported) log(`experience import: ${importJson(RDIR, VAULT, jf).split("\n")[0]}`);
+      try { unlinkSync(jf); } catch {}
+    } catch (e) { log(`experience import failed: ${e.message}`); }
+  }
+}
+log(`run end: ${n} photos saved, ${imported} experience records imported`);
 bc.close();
 process.exit(0);
