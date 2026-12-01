@@ -4,12 +4,15 @@
 // to <vault>/_attachments/people/<card-file-slug>.jpg and adds `photo:` + `photo_source: linkedin` to the card.
 // Stops on login wall, security check or rate-limit text. No clicks, no typing, only opens the profile URL.
 // Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
+// Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
+// Slugs already logged as "no photo: <slug>" are skipped unless RETRY_NO_PHOTO=1.
 // Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
-import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { pickPhoto } from "./rolodex-pick.mjs";
+import { orderCards, noPhotoSlugs, parsePriority } from "./rolodex-order.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 if (!VAULT) { console.error("set ROLODEX_VAULT to the vault path"); process.exit(2); }
@@ -37,11 +40,17 @@ for (const f of readdirSync(join(VAULT, "Contacts"))) {
   const slug = decodeURIComponent(m[2]).replace(/\/$/, "");
   cards.push({ file: f, slug, name, out: fileSlug(f) });
 }
-console.log(`candidates (linkedin, no photo): ${cards.length}, this run max ${MAX}`);
-if (DRY) process.exit(0);
+cards.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
+const ordered = orderCards(cards, prio);
+const noPhoto = process.env.RETRY_NO_PHOTO === "1" || !existsSync(LOG) ? new Set() : noPhotoSlugs(readFileSync(LOG, "utf8"));
+const queue = ordered.cards.filter((c) => !noPhoto.has(c.slug));
+const skipped = ordered.cards.length - queue.length;
+console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped} (already no photo), this run max ${MAX}`);
+if (DRY) { for (const c of queue.slice(0, Math.min(MAX, 10))) console.log(`  next: ${c.file}`); process.exit(0); }
 mkdirSync(OUT, { recursive: true });
 mkdirSync(PHOTOS, { recursive: true });
-log(`candidates ${cards.length}, this run max ${MAX}`);
+log(`candidates ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped}, this run max ${MAX}`);
 
 const { BridgeClient } = await import(pathToFileURL(join(DIST, "bridge-client.js")).href);
 const bc = new BridgeClient();
@@ -58,7 +67,7 @@ function setFrontmatter(file, rel) {
 }
 
 let n = 0, drops = 0;
-for (const c of cards.slice(0, MAX)) {
+for (const c of queue.slice(0, MAX)) {
   const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
   let tab;
   let paced = true;
