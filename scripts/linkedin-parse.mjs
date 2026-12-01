@@ -46,6 +46,28 @@ function nameMatches(a, b) {
   return first(ta) === first(tb) && last(ta) === last(tb);
 }
 
+/** Collapse "X X" to "X" and drop trailing mutual-connection fragments (", &", " is a mutual connection"). */
+export function cleanName(raw) {
+  let n = String(raw ?? "").replace(/\s+/g, " ").trim();
+  n = n.replace(/\s*(?:,|&)?\s*(?:(?:is a|are)\s+)?mutual connections?.*$/i, "").replace(/[\s,&]+$/, "").trim();
+  const w = n.split(" ");
+  if (w.length >= 2 && w.length % 2 === 0 && w.slice(0, w.length / 2).join(" ") === w.slice(w.length / 2).join(" ")) n = w.slice(0, w.length / 2).join(" ");
+  return n;
+}
+
+/** First significant word of a company (the brand), folded. */
+export function brand(company) {
+  const c = normName(company);
+  return c.split(" ").find((w) => w.length > 2) || c;
+}
+
+/** Search keyword ladder: "name company", "name brand", "name"; deduplicated. */
+export function searchQueries(card) {
+  const name = String(card?.name ?? "").trim(), company = String(card?.company ?? "").trim();
+  const first = company.split(/\s+/).find((w) => normName(w).length > 2) || company.split(/\s+/)[0] || "";
+  return [...new Set([company && `${name} ${company}`, first && `${name} ${first}`, name].filter(Boolean).map((q) => q.trim()))];
+}
+
 const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`);
 
 /** Best result for the card, or null when absent or ambiguous. `nameOnly` is set when accepted without company evidence among several name hits. */
@@ -55,11 +77,8 @@ export function matchResult(card, results) {
   if (hits.length === 1) return hits[0];
   const company = normName(card?.company);
   if (company) {
-    const first = company.split(" ").find((w) => w.length > 2) || company;
-    // substring also covers "chez X", "bei X", "@ X" and subsidiaries named "X ..."
-    const by = (needle) => hits.filter((r) => evidence(r).includes(needle));
-    let c = by(company);
-    if (c.length === 0) c = by(first);
+    // brand word only: substring also covers "chez X", "bei X", "@ X" and subsidiaries/variants "X ..."
+    const c = hits.filter((r) => evidence(r).includes(brand(company)));
     if (c.length === 1) return c[0];
     if (c.length > 1) return null;
   }
@@ -100,7 +119,7 @@ export function parseItem(entries) {
   const mutualLink = (e) => e.link && MUTUAL.test(e.label);
   const nameCands = entries.filter((e) => e.link && e.label && !MUTUAL.test(e.label) && !ACTION.test(e.label) && e.label.length < 80);
   const nameLink = nameCands[0] ?? null;
-  const name = nameLink?.label ?? "";
+  const name = cleanName(nameLink?.label ?? "");
   const texts = entries.filter((e) => !e.link).map((e) => e.value);
   const degIdx = texts.findIndex((t) => /^[•·]?\s*[123](st|nd|rd)\+?(\s+degree connection)?$/i.test(t) || (/^[•·]\s*[123](st|nd|rd)/i.test(t)));
   const degree = degIdx >= 0 ? parseDegree(texts[degIdx]) : null;
@@ -162,6 +181,17 @@ function selfcheck() {
   eq("item-mut2", [p2.name, p2.mutuals], ["Ana Beispiel", ["Max Mustermann"]]);
   eq("item-card-link", parseItem(listItems(["- listitem:", '  - link "Ana Beispiel Max Mustermann & are mutual connections" [ref=s1]:', '    - link "Ana Beispiel" [ref=s2]', '    - text: "• 2nd"', "    - text: Dev at Foo", "    - text: Bonn"].join("\n"))[0]).name, "Ana Beispiel");
   eq("mut-amp", parseMutuals("Ana Beispiel & Max Mustermann are mutual connections"), ["Ana Beispiel", "Max Mustermann"]);
+  eq("clean-dup", cleanName("Ana Beispiel Ana Beispiel , &"), "Ana Beispiel");
+  eq("clean-dup2", cleanName("Ana Beispiel Ana Beispiel"), "Ana Beispiel");
+  eq("clean-mut", cleanName("Ana Beispiel is a mutual connection"), "Ana Beispiel");
+  eq("clean-mut2", cleanName("Ana Beispiel & are mutual connections"), "Ana Beispiel");
+  eq("clean-keep", cleanName("Ana Ana"), "Ana");
+  eq("queries", searchQueries({ name: "Ana Beispiel", company: "Acme Invent" }), ["Ana Beispiel Acme Invent", "Ana Beispiel Acme", "Ana Beispiel"]);
+  eq("queries1", searchQueries({ name: "Ana Beispiel", company: "Acme" }), ["Ana Beispiel Acme", "Ana Beispiel"]);
+  eq("queries0", searchQueries({ name: "Ana Beispiel", company: "" }), ["Ana Beispiel"]);
+  const ev = parseItem(listItems(["- listitem:", '  - link "Ana Beispiel Ana Beispiel , &" [ref=s1]', '  - text: "• 2nd"', "  - text: Lead | Acme Switzerland - Consulting"].join("\n"))[0]);
+  eq("ev-name", ev.name, "Ana Beispiel");
+  eq("ev-match", matchResult({ name: "Ana Beispiel", company: "Acme Invent" }, [{ ...ev, url: "u1" }, { name: "Ana Beispiel", headline: "Other Co", url: "u2" }])?.url, "u1");
   if (bad) { console.error(`${bad} failed`); process.exit(1); }
   console.log("selfcheck ok");
 }

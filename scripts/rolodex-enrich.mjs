@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
-import { matchResult, normName } from "./linkedin-parse.mjs";
+import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -53,9 +53,13 @@ for (const c of queue) {
   let paced = true;
   let tab;
   try {
-    const q = encodeURIComponent(`${c.name} ${c.company}`.trim());
-    const res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${q}`);
-    const hit = matchResult({ name: c.name, company: c.company }, res);
+    let hit = null;
+    const qs = searchQueries({ name: c.name, company: c.company });
+    for (let i = 0; i < qs.length && !hit; i++) {
+      if (i) await sleep(8000 + Math.floor(Math.random() * 7000));
+      const res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
+      hit = matchResult({ name: c.name, company: c.company }, res);
+    }
     if (!hit) { log(`no match: ${key}`); continue; }
     const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
     if (hit.degree) set.push("--degree", String(hit.degree));
