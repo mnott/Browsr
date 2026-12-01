@@ -1,0 +1,102 @@
+// Slow, read-only LinkedIn enrichment of new Rolodex cards over the browsr bridge.
+// For each card without `linkedin:` (created >= SINCE, or the named cards): people-search by name + company,
+// unambiguous match only, then `linkedin set` (url, degree, mutuals) and the profile photo via `photo set`.
+// Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
+// Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] [SINCE=YYYY-MM-DD]
+//        node rolodex-enrich.mjs [--dry-run] [card.md ...]
+// Pace: one profile per 30-45 s. Log: <vault>/_sources/linkedin-experience/_enrich.log (slugs only, no names).
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, statSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { pickPhoto } from "./rolodex-pick.mjs";
+import { matchResult, normName } from "./linkedin-parse.mjs";
+import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
+
+const VAULT = process.env.ROLODEX_VAULT;
+const RDIR = process.env.ROLODEX_DIR;
+if (!VAULT || !RDIR) { console.error("set ROLODEX_VAULT and ROLODEX_DIR"); process.exit(2); }
+const SINCE = process.env.SINCE || "";
+const argv = process.argv.slice(2);
+const DRY = argv.includes("--dry-run");
+const files = argv.filter((a) => !a.startsWith("--"));
+const OUT = join(VAULT, "_sources", "linkedin-experience");
+const LOG = join(OUT, "_enrich.log");
+const PHOTOS = join(VAULT, "_attachments", "people");
+const log = (s) => { const l = `${new Date().toISOString()} ${s}`; console.log(l); if (!DRY) appendFileSync(LOG, l + "\n"); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fileSlug = (f) => normName(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const unq = (s) => s.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+
+function readCard(f) {
+  const p = join(VAULT, "Contacts", f);
+  const fm = /^---\n([\s\S]*?)\n---/.exec(readFileSync(p, "utf8"));
+  if (!fm) return null;
+  const get = (k) => { const m = new RegExp(`^${k}:[ \\t]*(.*)$`, "m").exec(fm[1]); return m ? unq(m[1]) : ""; };
+  const created = /^\d{4}-\d{2}-\d{2}/.exec(get("created"))?.[0] || statSync(p).birthtime.toISOString().slice(0, 10);
+  return { file: f, name: get("name") || f.replace(/\.md$/, ""), company: get("company"), hasLinkedin: /^linkedin:/m.test(fm[1]), created, out: fileSlug(f) };
+}
+
+const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort();
+const queue = names.map(readCard).filter((c) => c && !c.hasLinkedin && (files.length || !SINCE || c.created >= SINCE));
+console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}`);
+if (DRY) { for (const c of queue) console.log(`  ${c.file}`); process.exit(0); }
+mkdirSync(OUT, { recursive: true });
+mkdirSync(PHOTOS, { recursive: true });
+log(`candidates ${queue.length}`);
+
+const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
+const bc = await connect();
+let n = 0, drops = 0;
+for (const c of queue) {
+  const key = c.out;
+  let paced = true;
+  let tab;
+  try {
+    const q = encodeURIComponent(`${c.name} ${c.company}`.trim());
+    const res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${q}`);
+    const hit = matchResult({ name: c.name, company: c.company }, res);
+    if (!hit) { log(`no match: ${key}`); continue; }
+    const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
+    if (hit.degree) set.push("--degree", String(hit.degree));
+    if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
+    try { rolodex(set); log(`linked: ${key}`); } catch { log(`linkedin set failed: ${key}`); continue; }
+    await sleep(30000 + Math.floor(Math.random() * 15000));
+    const r = await bc.send("open_tab", { url: hit.url, active: false });
+    tab = r.id ?? r.tabId;
+    await sleep(9000);
+    const pt = await bc.send("page_text", { tabId: tab });
+    if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); break; }
+    const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
+    const pick = pickPhoto(di.images ?? [], c.name);
+    if (!pick) { log(`no photo: ${key}`); continue; }
+    const dl = await fetch(pick.src);
+    if (!dl.ok) { log(`download ${dl.status}: ${key}`); continue; }
+    const raw = join(PHOTOS, `${c.out}.raw`);
+    const jpg = join(PHOTOS, `${c.out}.jpg`);
+    writeFileSync(raw, Buffer.from(await dl.arrayBuffer()));
+    try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
+    finally { try { unlinkSync(raw); } catch {} }
+    try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
+    catch { log(`photo set failed: ${key}`); }
+  } catch (e) {
+    if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); break; }
+    log(`error ${key}: ${e.message}`);
+    if (/not connected/i.test(e.message)) {
+      if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
+      log("bridge not connected, waiting 90 s");
+      paced = false;
+      await sleep(90000);
+    } else if (/No current window/i.test(e.message)) {
+      try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
+      paced = false;
+      await sleep(5000);
+    }
+  } finally {
+    if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
+  }
+  if (paced) await sleep(30000 + Math.floor(Math.random() * 15000));
+}
+log(`run end: ${n} photos saved`);
+bc.close();
+process.exit(0);

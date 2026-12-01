@@ -23,7 +23,8 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "selfcheck:linkedin": "node scripts/linkedin-parse.mjs --selfcheck"
   },
   "keywords": [
     "mcp",

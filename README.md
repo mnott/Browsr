@@ -81,3 +81,25 @@ browsr status                        show what is registered and where
 
 Configuration: `BROWSR_PORT` overrides the bridge port (default 8757),
 `BROWSR_LOG` overrides the host log (default `/tmp/browsr.log`).
+
+## Rolodex LinkedIn scripts (`scripts/`)
+
+Slow, read-only helpers over the bridge. They use only `open_tab`, `page_text`, `dom_snapshot`, `dom_attr`,
+`dom_images` and `close_tab`: no clicks, no typing, no profile actions. Env `BROWSR_DIST` points at the
+directory with `bridge-client.js` (default `dist/`).
+
+- `rolodex-photos.mjs` — adds profile photos to cards that have `linkedin:` and no `photo:`
+  (`ROLODEX_VAULT`, optional `ROLODEX_DIR`, `PRIORITY_FILE`, `RETRY_NO_PHOTO=1`, `--dry-run`).
+- `linkedin-people.mjs <people-search-url> | --tab <id>` — opens the search (inactive tab, closed afterwards)
+  or reads an open tab, waits about 9 s and prints a JSON array of
+  `{name, url, degree, headline, location, mutuals, thumb}`.
+- `rolodex-enrich.mjs [--dry-run] [card.md ...]` — for cards without `linkedin:` (all with `created` >= `SINCE`,
+  or the named cards) searches name + company, links only an unambiguous match
+  (`bun src/cli.ts linkedin set` in `ROLODEX_DIR`), then fetches the photo like `rolodex-photos.mjs`.
+  Env: `ROLODEX_VAULT` and `ROLODEX_DIR` (required), `BROWSR_DIST`, `SINCE=YYYY-MM-DD`.
+  `--dry-run` lists candidates and never touches the bridge.
+- `linkedin-parse.mjs` — pure parsing and matching helpers; `npm run selfcheck:linkedin` runs the offline checks.
+
+STOP guard: on login wall, security check, restriction or rate-limit text the run stops at once.
+Pacing: one profile per 30-45 s (photos script 20-40 s); bridge-down waits 90 s. Logs go to
+`<vault>/_sources/linkedin-experience/_enrich.log` and `_photos.log`, slugs only, no names.
