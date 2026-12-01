@@ -83,6 +83,34 @@ export async function fetchExperience(bc, dir, slug, wait = () => sleep(20000 + 
   return kind === "noexp" ? "noexp" : "saved";
 }
 
+/** Main profile page text -> "gone" (LinkedIn says the profile does not exist) or "live". */
+export function classifyProfile(text) {
+  const x = String(text ?? "");
+  return /this page doesn.t exist/i.test(x) || /please check your url/i.test(x) || /page not found/i.test(x) ? "gone" : "live";
+}
+
+/** Open /in/<slug>/ read-only and classify the page: "gone"|"live". Throws {stop} on guard text. */
+export async function checkProfile(bc, slug) {
+  const r = await bc.send("open_tab", { url: `${LI_PREFIX}${encodeURIComponent(slug)}/`, active: false });
+  const tab = r.id ?? r.tabId;
+  try {
+    await sleep(9000);
+    const pt = await bc.send("page_text", { tabId: tab });
+    const t = String(pt.text ?? pt ?? "");
+    if (STOP.test(t)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
+    return classifyProfile(t);
+  } finally {
+    try { await bc.send("close_tab", { tabId: tab }); } catch {}
+  }
+}
+
+/** checkProfile, and only when "gone" call retire(). Returns "gone"|"live". */
+export async function retireIfGone(bc, slug, retire) {
+  const k = await checkProfile(bc, slug);
+  if (k === "gone") { await retire(); return "gone"; }
+  return "live";
+}
+
 /** Parse the given slugs' snapshots with the rolodex parser (bun) into a JSON file; returns record count. */
 export function buildJson(rdir, dir, slugs, outFile) {
   const helper = fileURLToPath(new URL("./rolodex-experience-json.ts", import.meta.url));
@@ -106,5 +134,7 @@ if (process.argv[2] === "--self-check") {
   eq(p.text, "/v/_sources/linkedin-experience/jane-doe.txt", "text path");
   eq(experienceUrl("jane-doe"), "https://www.linkedin.com/in/jane-doe/details/experience/", "url");
   eq(LI_PREFIX + slugFromUrl("https://www.linkedin.com/in/jane-doe/"), LI_PREFIX + "jane-doe", "roundtrip to record linkedin");
+  eq(classifyProfile("This page doesn’t exist\nPlease check your URL"), "gone", "gone");
+  eq(classifyProfile("Jane Doe\nExperience"), "live", "live");
   console.log("self-check ok");
 }

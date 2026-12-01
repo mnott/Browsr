@@ -4,6 +4,8 @@
 // Then, for the linked cards, the career history: /in/<slug>/details/experience/ -> <slug>.snap.txt (+ .txt) unless present,
 // parsed with the rolodex parser and imported (`import experience <json>`) once at the end. --no-experience skips this.
 // Linked cards without `experience:` are included in that pass; --experience-only runs only it (no search, no photo).
+// If the experience page fails twice, the main profile page is checked; when LinkedIn says it no longer exists, the card's URL is
+// retired (`linkedin retire`, moves it to linkedin_old) and the card is searched again once (skipping retired slugs), then its experience fetched.
 // Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
 // Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] [SINCE=YYYY-MM-DD]
 //        node rolodex-enrich.mjs [--dry-run] [--no-experience | --experience-only] [card.md ...]
@@ -16,7 +18,7 @@ import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
 import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
-import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson } from "./rolodex-experience.mjs";
+import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson, retireIfGone } from "./rolodex-experience.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 const RDIR = process.env.ROLODEX_DIR;
@@ -55,80 +57,113 @@ const bc = await connect();
 let n = 0, drops = 0;
 const linked = [];
 const linkedSlugs = new Set();
+const retired = new Set();
+const retiredCards = [];
 let guard = false;
-for (const c of queue) {
-  const key = c.out;
-  let paced = true;
-  let tab;
-  try {
-    let hit = null;
-    const qs = searchQueries({ name: c.name, company: c.company });
-    for (let i = 0; i < qs.length && !hit; i++) {
-      if (i) await sleep(8000 + Math.floor(Math.random() * 7000));
-      const res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
-      hit = matchResult({ name: c.name, company: c.company }, res);
+const pause = () => sleep(30000 + Math.floor(Math.random() * 15000));
+
+async function searchPass(list, retry = false) {
+  for (const c of list) {
+    const key = c.out;
+    let paced = true;
+    let tab;
+    const own = new Set(c.retiredSlugs ?? []);
+    try {
+      let hit = null;
+      const qs = searchQueries({ name: c.name, company: c.company });
+      for (let i = 0; i < qs.length && !hit; i++) {
+        if (i) await sleep(8000 + Math.floor(Math.random() * 7000));
+        let res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
+        if (retry) res = (res ?? []).filter((r) => { const s = slugFromUrl(r?.url).toLowerCase(); return !retired.has(s) && !own.has(s); });
+        hit = matchResult({ name: c.name, company: c.company }, res);
+      }
+      if (!hit) { log(`no match: ${key}`); continue; }
+      const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
+      if (hit.degree) set.push("--degree", String(hit.degree));
+      if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
+      try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key, card: c }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
+      await sleep(30000 + Math.floor(Math.random() * 15000));
+      const r = await bc.send("open_tab", { url: hit.url, active: false });
+      tab = r.id ?? r.tabId;
+      await sleep(9000);
+      const pt = await bc.send("page_text", { tabId: tab });
+      if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); guard = true; break; }
+      const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
+      const pick = pickPhoto(di.images ?? [], c.name);
+      if (!pick) { log(`no photo: ${key}`); continue; }
+      const dl = await fetch(pick.src);
+      if (!dl.ok) { log(`download ${dl.status}: ${key}`); continue; }
+      const raw = join(PHOTOS, `${c.out}.raw`);
+      const jpg = join(PHOTOS, `${c.out}.jpg`);
+      writeFileSync(raw, Buffer.from(await dl.arrayBuffer()));
+      try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
+      finally { try { unlinkSync(raw); } catch {} }
+      try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
+      catch { log(`photo set failed: ${key}`); }
+    } catch (e) {
+      if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
+      log(`error ${key}: ${e.message}`);
+      if (/not connected/i.test(e.message)) {
+        if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
+        log("bridge not connected, waiting 90 s");
+        paced = false;
+        await sleep(90000);
+      } else if (/No current window/i.test(e.message)) {
+        try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
+        paced = false;
+        await sleep(5000);
+      }
+    } finally {
+      if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
     }
-    if (!hit) { log(`no match: ${key}`); continue; }
-    const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
-    if (hit.degree) set.push("--degree", String(hit.degree));
-    if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
-    try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
-    await sleep(30000 + Math.floor(Math.random() * 15000));
-    const r = await bc.send("open_tab", { url: hit.url, active: false });
-    tab = r.id ?? r.tabId;
-    await sleep(9000);
-    const pt = await bc.send("page_text", { tabId: tab });
-    if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); guard = true; break; }
-    const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
-    const pick = pickPhoto(di.images ?? [], c.name);
-    if (!pick) { log(`no photo: ${key}`); continue; }
-    const dl = await fetch(pick.src);
-    if (!dl.ok) { log(`download ${dl.status}: ${key}`); continue; }
-    const raw = join(PHOTOS, `${c.out}.raw`);
-    const jpg = join(PHOTOS, `${c.out}.jpg`);
-    writeFileSync(raw, Buffer.from(await dl.arrayBuffer()));
-    try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
-    finally { try { unlinkSync(raw); } catch {} }
-    try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
-    catch { log(`photo set failed: ${key}`); }
-  } catch (e) {
-    if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
-    log(`error ${key}: ${e.message}`);
-    if (/not connected/i.test(e.message)) {
-      if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
-      log("bridge not connected, waiting 90 s");
-      paced = false;
-      await sleep(90000);
-    } else if (/No current window/i.test(e.message)) {
-      try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
-      paced = false;
-      await sleep(5000);
-    }
-  } finally {
-    if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
+    if (paced) await pause();
   }
-  if (paced) await sleep(30000 + Math.floor(Math.random() * 15000));
 }
-let stopped = guard;
+
+let stopped = false;
 let imported = 0;
 const fetched = [];
-if (!NOEXP) {
-  const DIR = OUT;
-  for (const { slug, key } of [...linked, ...extra.filter((e) => !linkedSlugs.has(e.slug))]) {
-    if (stopped) break;
+const DIR = OUT;
+
+/** entries: { slug, key, card }. Fetch experience; a failing page is checked and, if the profile is gone, its URL is retired. */
+async function expPass(entries) {
+  for (const { slug, key, card } of entries) {
+    if (stopped || guard) { stopped = true; break; }
     try {
       const st = await fetchExperience(bc, DIR, slug);
       log(`experience ${st}: ${key}`);
-      if (st !== "error") fetched.push(slug);
-      if (st === "saved" || st === "error") await sleep(30000 + Math.floor(Math.random() * 15000));
+      if (st === "error") {
+        await pause();
+        const k = await retireIfGone(bc, slug, () => rolodex(["linkedin", "retire", "--vault", VAULT, "--file", card.file]));
+        if (k === "gone") {
+          log(`profile gone: ${slug}`);
+          retired.add(slug.toLowerCase());
+          retiredCards.push({ ...card, retiredSlugs: [...(card.retiredSlugs ?? []), slug.toLowerCase()] });
+        }
+      } else fetched.push(slug);
+      if (st === "saved" || st === "error") await pause();
     } catch (e) {
       if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
       else {
         log(`experience error ${key}: ${e.message}`);
         if (/not connected/i.test(e.message)) break;
-        await sleep(30000 + Math.floor(Math.random() * 15000));
+        await pause();
       }
     }
+  }
+}
+
+await searchPass(queue);
+stopped = guard;
+if (!NOEXP) {
+  const first = linked.length;
+  await expPass([...linked, ...extra.filter((e) => !linkedSlugs.has(e.slug))]);
+  const second = retiredCards.splice(0);
+  if (second.length && !stopped && !guard) {
+    log(`re-search after retire: ${second.length}`);
+    await searchPass(second, true);
+    stopped = guard;
+    await expPass(linked.slice(first));
   }
   const have = fetched.filter((s) => existsSync(snapPaths(DIR, s).snap));
   if (have.length) {

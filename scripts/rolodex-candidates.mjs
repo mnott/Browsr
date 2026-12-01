@@ -3,6 +3,23 @@ import { slugFromUrl } from "./rolodex-experience.mjs";
 
 const unq = (s) => s.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
 
+/** Lower-case slugs of profile URLs under `linkedin_old:` (scalar or `- url` list). */
+export function retiredSlugs(fmText) {
+  const out = [];
+  const lines = String(fmText).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^linkedin_old:[ \t]*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    if (m[1].trim()) { const sl = slugFromUrl(unq(m[1])); if (sl) out.push(sl.toLowerCase()); continue; }
+    for (i++; i < lines.length; i++) {
+      const li = /^\s+-\s*(.*)$/.exec(lines[i]);
+      if (!li) { i--; break; }
+      const sl = slugFromUrl(unq(li[1])); if (sl) out.push(sl.toLowerCase());
+    }
+  }
+  return out;
+}
+
 /** Card text -> { name, company, created, hasLinkedin, linkedinUrl, hasExperience } or null without frontmatter. */
 export function parseCard(text) {
   const fm = /^---\n([\s\S]*?)\n---/.exec(text);
@@ -15,6 +32,7 @@ export function parseCard(text) {
     hasLinkedin: /^linkedin:/m.test(fm[1]),
     linkedinUrl: get("linkedin"),
     hasExperience: /^experience:/m.test(fm[1]),
+    retiredSlugs: retiredSlugs(fm[1]),
   };
 }
 
@@ -33,7 +51,7 @@ export function selectCandidates(cards, { experienceOnly = false, explicit = fal
     const slug = slugFromUrl(c.linkedinUrl);
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
-    extra.push({ slug, key: c.out ?? c.file });
+    extra.push({ slug, key: c.out ?? c.file, card: c });
   }
   return { search, extra };
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error plain mjs script module
-import { classifyPage, fetchExperience } from "../scripts/rolodex-experience.mjs";
+import { classifyPage, fetchExperience, classifyProfile, checkProfile, retireIfGone } from "../scripts/rolodex-experience.mjs";
 
 const ERR = "Something went wrong\nRefresh the page or try again later.\nTry again\n" + "x".repeat(80);
 const REAL = "Jane Doe\nExperience\nEngineer\nExample Corp\n2020 - Present\n" + "x".repeat(60);
@@ -50,6 +50,50 @@ describe("experience error pages", () => {
     const p = fetchExperience(bc(NOEXP), dir, "b", noWait);
     await vi.advanceTimersByTimeAsync(30000);
     expect(await p).toBe("noexp");
+    vi.useRealTimers();
+  });
+});
+
+const GONE = "This page doesn\u2019t exist\nPlease check your URL or return to LinkedIn home.";
+describe("retired profile detection", () => {
+  it("classifyProfile gone vs live", () => {
+    expect(classifyProfile(GONE)).toBe("gone");
+    expect(classifyProfile("Page not found")).toBe("gone");
+    expect(classifyProfile(REAL)).toBe("live");
+  });
+  it("checkProfile opens main page and closes tab", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const mk = (text: string) => ({ send: async (m: string, a: { url?: string }) => { calls.push(m + (a?.url ? ` ${a.url}` : "")); return m === "open_tab" ? { id: 1 } : { text }; } });
+    const p = checkProfile(mk(GONE), "jane-x");
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(await p).toBe("gone");
+    expect(calls[0]).toBe("open_tab https://www.linkedin.com/in/jane-x/");
+    expect(calls.at(-1)).toBe("close_tab");
+    const q = checkProfile(mk(REAL), "jane-x");
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(await q).toBe("live");
+    vi.useRealTimers();
+  });
+  it("retireIfGone calls retire only when gone", async () => {
+    vi.useFakeTimers();
+    const retire = vi.fn();
+    const a = retireIfGone(bc(GONE), "s", retire);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(await a).toBe("gone");
+    expect(retire).toHaveBeenCalledTimes(1);
+    const b = retireIfGone(bc(REAL), "s", retire);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(await b).toBe("live");
+    expect(retire).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+  it("fetchExperience still returns error for a live profile with a details error", async () => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(tmpdir(), "exp-"));
+    const p = fetchExperience(bc(ERR), dir, "jane", noWait);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(await p).toBe("error");
     vi.useRealTimers();
   });
 });
