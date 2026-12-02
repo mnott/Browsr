@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
-import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
+import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson, retireIfGone } from "./rolodex-experience.mjs";
@@ -61,6 +61,7 @@ const linkedSlugs = new Set();
 const retired = new Set();
 const retiredCards = [];
 let guard = false;
+let signedOut = false;
 const bridgeRetry = makeBridgeRetry({ log });
 const pause = () => sleep(30000 + Math.floor(Math.random() * 15000));
 
@@ -91,6 +92,7 @@ async function searchPass(list, retry = false) {
       tab = r.id ?? r.tabId;
       await sleep(9000);
       const pt = await bc.send("page_text", { tabId: tab });
+      if (isSignedOut(pt)) { log(`STOP: signed out on ${key}`); signedOut = true; guard = true; break; }
       if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${key}`); guard = true; break; }
       const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
       const pick = pickPhoto(di.images ?? [], c.name);
@@ -105,6 +107,7 @@ async function searchPass(list, retry = false) {
       try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
       catch { log(`photo set failed: ${key}`); }
     } catch (e) {
+      if (e.signedOut) { log(`STOP: signed out on search for ${key}`); signedOut = true; guard = true; break; }
       if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
       log(`error ${key}: ${e.message}`);
       if (isBridgeDown(e)) {
@@ -150,7 +153,8 @@ async function expPass(entries) {
       } else fetched.push(slug);
       if (st === "saved" || st === "error") await pause();
     } catch (e) {
-      if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
+      if (e.signedOut) { log(`STOP: signed out on experience for ${key}`); signedOut = true; stopped = true; }
+      else if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
       else {
         log(`experience error ${key}: ${e.message}`);
         if (isBridgeDown(e)) {
@@ -189,4 +193,4 @@ if (!NOEXP) {
 bridgeRetry.report();
 log(`run end: ${n} photos saved, ${imported} experience records imported`);
 bc.close();
-process.exit(0);
+process.exit(signedOut ? SIGNED_OUT_EXIT : 0);

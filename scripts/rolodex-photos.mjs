@@ -14,6 +14,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
+import { isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { orderCards, noPhotoSlugs, parsePriority } from "./rolodex-order.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -80,7 +81,7 @@ function setPhoto(c, rel) {
   return setFrontmatter(c.file, rel);
 }
 
-let n = 0, drops = 0;
+let n = 0, drops = 0, signedOut = false;
 const bridgeRetry = makeBridgeRetry({ log });
 const work = queue.slice(0, MAX);
 for (let i = 0; i < work.length; i++) {
@@ -94,6 +95,7 @@ for (let i = 0; i < work.length; i++) {
     tab = r.id ?? r.tabId;
     await sleep(9000);
     const pt = await bc.send("page_text", { tabId: tab });
+    if (isSignedOut(pt)) { log(`STOP: signed out on ${c.slug}`); signedOut = true; break; }
     if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${c.slug}`); break; }
     const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
     const pick = pickPhoto(di.images ?? [], c.name);
@@ -128,4 +130,4 @@ for (let i = 0; i < work.length; i++) {
 bridgeRetry.report();
 log(`run end: ${n} saved`);
 bc.close();
-process.exit(0);
+process.exit(signedOut ? SIGNED_OUT_EXIT : 0);

@@ -8,6 +8,22 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { normName, profileSlug, parseDegree, parseMutuals, listItems, parseItem } from "./linkedin-parse.mjs";
 
 export const STOP = /(authwall|Sign in to see who you already know|Join LinkedIn to see|Let.s do a quick security check|security verification|We.ve restricted your account|account has been temporarily restricted|reached the commercial use limit|We noticed some unusual activity|Too many requests)/i;
+/** Exit code of the scripts when the LinkedIn session is signed out. */
+export const SIGNED_OUT_EXIT = 3;
+const SIGNED_OUT_PATH = /^\/(authwall|login|uas\/login|checkpoint)(\/|$|\?)/i;
+/** True when a page is LinkedIn's sign-in wall: URL path /authwall, /login, /uas/login, /checkpoint, or the sign-in form text. pt = page_text result {text,url} or plain text. */
+export function isSignedOut(pageText, url) {
+  const text = typeof pageText === "object" && pageText ? String(pageText.text ?? "") : String(pageText ?? "");
+  const u = url ?? (typeof pageText === "object" && pageText ? pageText.url : "") ?? "";
+  try { if (u && SIGNED_OUT_PATH.test(new URL(String(u)).pathname)) return true; } catch {}
+  if (/Sign in/i.test(text) && /Password/i.test(text)) return true;
+  if (/Welcome back/i.test(text) && /(Sign in|Password)/i.test(text)) return true;
+  return /Join LinkedIn|Agree\s*(&|and)\s*Join/i.test(text) && /Sign in/i.test(text);
+}
+/** Throws {stop, signedOut} when the page_text result shows a signed-out session. */
+export function assertSignedIn(pt) {
+  if (isSignedOut(pt)) throw Object.assign(new Error("STOP: signed out"), { stop: true, signedOut: true });
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function connect(dist = process.env.BROWSR_DIST || fileURLToPath(new URL("../dist", import.meta.url))) {
@@ -52,6 +68,7 @@ export async function searchPeople(bc, urlOrTab) {
     }
     const pt = await bc.send("page_text", { tabId: tab });
     const text = String(pt.text ?? pt ?? "");
+    assertSignedIn(pt);
     if (STOP.test(text)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
     const snap = await bc.send("snapshot", { tabId: tab });
     const links = [];

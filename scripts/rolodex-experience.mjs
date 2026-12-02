@@ -4,7 +4,7 @@ import { existsSync, writeFileSync, readFileSync, mkdirSync, renameSync } from "
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { STOP } from "./linkedin-people.mjs";
+import { STOP, assertSignedIn } from "./linkedin-people.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const LI_PREFIX = "https://www.linkedin.com/in/";
@@ -55,6 +55,7 @@ async function loadOnce(bc, slug) {
     await sleep(9000);
     const pt = await bc.send("page_text", { tabId: tab });
     const t = String(pt.text ?? pt ?? "");
+    assertSignedIn(pt);
     if (STOP.test(t)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
     const s = await bc.send("snapshot", { tabId: tab });
     return { t, yaml: String(s.yaml ?? "") };
@@ -97,6 +98,7 @@ export async function checkProfile(bc, slug) {
     await sleep(9000);
     const pt = await bc.send("page_text", { tabId: tab });
     const t = String(pt.text ?? pt ?? "");
+    assertSignedIn(pt);
     if (STOP.test(t)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
     return classifyProfile(t);
   } finally {

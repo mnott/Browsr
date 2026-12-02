@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error plain mjs script module
+import { isSignedOut } from "../scripts/linkedin-people.mjs";
+// @ts-expect-error plain mjs script module
 import { classifyPage, fetchExperience, classifyProfile, checkProfile, retireIfGone } from "../scripts/rolodex-experience.mjs";
 
 const ERR = "Something went wrong\nRefresh the page or try again later.\nTry again\n" + "x".repeat(80);
@@ -94,6 +96,38 @@ describe("retired profile detection", () => {
     const p = fetchExperience(bc(ERR), dir, "jane", noWait);
     await vi.advanceTimersByTimeAsync(30000);
     expect(await p).toBe("error");
+    vi.useRealTimers();
+  });
+});
+
+describe("signed-out session", () => {
+  const FORM = "Welcome back\nEmail or phone\nPassword\nSign in\nNew to LinkedIn? Join now";
+  it("detects sign-in pages by url and text, not signed-in pages", () => {
+    expect(isSignedOut(REAL, "https://www.linkedin.com/in/jane/details/experience/")).toBe(false);
+    expect(isSignedOut({ text: NOEXP, url: "https://www.linkedin.com/in/jane/" })).toBe(false);
+    expect(isSignedOut("", "https://www.linkedin.com/authwall?trk=x")).toBe(true);
+    expect(isSignedOut("", "https://www.linkedin.com/uas/login?session_redirect=%2Fin%2Fjane")).toBe(true);
+    expect(isSignedOut("", "https://www.linkedin.com/login")).toBe(true);
+    expect(isSignedOut("", "https://www.linkedin.com/checkpoint/challenge/x")).toBe(true);
+    expect(isSignedOut(FORM)).toBe(true);
+    expect(isSignedOut("Join LinkedIn\nAgree & Join\nAlready on LinkedIn? Sign in")).toBe(true);
+  });
+  it("fetchExperience throws signedOut and writes nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "exp-"));
+    const c = { send: async (m: string) => (m === "open_tab" ? { id: 1 } : m === "page_text" ? { text: ERR, url: "https://www.linkedin.com/authwall?x=1" } : {}) };
+    vi.useFakeTimers();
+    const assertion = expect(fetchExperience(c, dir, "jane", noWait)).rejects.toMatchObject({ stop: true, signedOut: true });
+    await vi.advanceTimersByTimeAsync(10000);
+    await assertion;
+    vi.useRealTimers();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+  it("checkProfile throws signedOut instead of classifying", async () => {
+    const c = { send: async (m: string) => (m === "open_tab" ? { id: 1 } : m === "page_text" ? { text: FORM } : {}) };
+    vi.useFakeTimers();
+    const assertion = expect(checkProfile(c, "jane")).rejects.toMatchObject({ signedOut: true });
+    await vi.advanceTimersByTimeAsync(10000);
+    await assertion;
     vi.useRealTimers();
   });
 });
