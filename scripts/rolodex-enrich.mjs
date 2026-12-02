@@ -4,6 +4,8 @@
 // Then, for the linked cards, the career history: /in/<slug>/details/experience/ -> <slug>.snap.txt (+ .txt) unless present,
 // parsed with the rolodex parser and imported (`import experience <json>`) once at the end. --no-experience skips this.
 // Linked cards without `experience:` are included in that pass; --experience-only runs only it (no search, no photo).
+// Order: refresh (experience + photo of linked cards) BEFORE any search; searches are capped at MAX_SEARCHES/day (env, default 15),
+// one budget unit per card (not per query variant), and the first empty query stops further variants for that card.
 // If the experience page fails twice, the main profile page is checked; when LinkedIn says it no longer exists, the card's URL is
 // retired (`linkedin retire`, moves it to linkedin_old) and the card is searched again once (skipping retired slugs), then its experience fetched.
 // Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
@@ -28,6 +30,8 @@ const VAULT = process.env.ROLODEX_VAULT;
 const RDIR = process.env.ROLODEX_DIR;
 if (!VAULT || !RDIR) { console.error("set ROLODEX_VAULT and ROLODEX_DIR"); process.exit(2); }
 const SINCE = process.env.SINCE || "";
+const MAX_SEARCHES = Number(process.env.MAX_SEARCHES ?? 15);
+if (!Number.isInteger(MAX_SEARCHES) || MAX_SEARCHES < 0) { console.error(`MAX_SEARCHES must be a non-negative integer, got ${process.env.MAX_SEARCHES}`); process.exit(2); }
 const argv = process.argv.slice(2);
 const DRY = argv.includes("--dry-run");
 const files = argv.filter((a) => !a.startsWith("--"));
@@ -49,18 +53,25 @@ const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter
 const EXPONLY = argv.includes("--experience-only");
 const NOEXP = argv.includes("--no-experience");
 const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
-const sel = selectCandidates(names.map(readCard).filter(Boolean), { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
+const allCards = names.map(readCard).filter(Boolean);
+const sel = selectCandidates(allCards, { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
+// linked cards without a photo (refresh target) — same frontmatter read as rolodex-photos.mjs
+const noPhoto = allCards.filter((c) => c.hasLinkedin && !/^photo:/m.test(readFileSync(join(VAULT, "Contacts", c.file), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""));
 const queue = orderCards(sel.search, prio).cards;
 const extra = orderCards(sel.extra.map((x) => ({ ...x, file: x.card.file })), prio).cards;
+const photoQ = orderCards(noPhoto, prio).cards;
 const cfg = paceConfig();
-console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}`);
 console.log(`linked without experience: ${NOEXP ? 0 : extra.length}`);
+console.log(`linked without photo: ${NOEXP ? 0 : photoQ.length}`);
+console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}, searches/day cap ${MAX_SEARCHES}`);
 if (DRY) {
-  for (const c of queue) console.log(`  ${c.file}`);
-  if (!NOEXP) for (const e of extra) console.log(`  experience: ${e.key}`);
+  if (!NOEXP) for (const e of extra) console.log(`  refresh experience: ${e.key}`);
+  if (!NOEXP) for (const p of photoQ) console.log(`  refresh photo: ${p.file}`);
+  for (const c of queue.slice(0, MAX_SEARCHES)) console.log(`  search: ${c.file}`);
+  if (queue.length > MAX_SEARCHES) console.log(`  (${queue.length - MAX_SEARCHES} search candidates deferred to a later day)`);
   const pr = new Set(prio);
-  const swiss = queue.filter((c) => pr.has(c.file)).length;
-  const total = queue.length + (NOEXP ? 0 : extra.length);
+  const swiss = extra.filter((c) => pr.has(c.file)).length + photoQ.filter((c) => pr.has(c.file)).length;
+  const total = (NOEXP ? 0 : extra.length + photoQ.length) + Math.min(queue.length, MAX_SEARCHES);
   console.log(`prioritised: ${swiss}, already done today: ${total ? cfg.dailyCap - remaining(VAULT, cfg) : 0}`);
   console.log(formatPlan(planDay(cfg, { swiss, other: total - swiss }, cfg.dailyCap - remaining(VAULT, cfg)), cfg));
   process.exit(0);
@@ -101,7 +112,9 @@ async function searchPass(list, retry = false) {
     let again = false;
     let tab;
     const own = new Set(c.retiredSlugs ?? []);
+    if (searched >= MAX_SEARCHES) { log(`search cap ${MAX_SEARCHES} reached, deferring rest`); break; }
     if (!(await budget())) break;
+    searched++; // one search unit per card, not per query variant
     try {
       let hit = null;
       const qs = searchQueries({ name: c.name, company: c.company });
@@ -110,6 +123,7 @@ async function searchPass(list, retry = false) {
         let res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
         if (retry) res = (res ?? []).filter((r) => { const s = slugFromUrl(r?.url).toLowerCase(); return !retired.has(s) && !own.has(s); });
         hit = matchResult({ name: c.name, company: c.company }, res);
+        if (!res?.length) break; // empty first query: no point trying further variants for this card
       }
       if (!hit) { log(`no match: ${key}`); continue; }
       const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];

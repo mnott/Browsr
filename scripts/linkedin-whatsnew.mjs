@@ -49,7 +49,7 @@ if (DRY) {
 }
 
 mkdirSync(OUT, { recursive: true });
-const lock = acquireLock(VAULT, "whatsnew", Date.now());
+const lock = acquireLock(VAULT, "whatsnew", new Date());
 if (!lock.ok) { console.error(`locked by ${JSON.stringify(lock.holder)}`); process.exit(4); }
 
 const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
@@ -84,7 +84,7 @@ const bc = await connect();
 const seen = new Set(state.seen);
 const fresh = [];
 let clean = true, signedOut = false, loads = 0;
-const budget = () => takeBudget(VAULT, cfg, Date.now());
+const budget = () => takeBudget(VAULT, cfg);
 
 async function load(url, withLinks) {
   if (loads++) await sleep(paceDelayMs(cfg, Math.random()));

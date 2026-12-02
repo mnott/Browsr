@@ -61,6 +61,14 @@ export function brand(company) {
   return c.split(" ").find((w) => w.length > 2) || c;
 }
 
+/** True when a name is too generic to trust without company evidence: <=2 tokens, or one token repeated (e.g. "alex smith smith"). */
+export function isCommonName(name) {
+  const t = tokens(name);
+  if (t.length === 0) return false;
+  if (new Set(t).size < t.length) return true;
+  return t.length <= 2;
+}
+
 /** Search keyword ladder: "name company", "name brand", "name"; deduplicated. */
 export function searchQueries(card) {
   const name = String(card?.name ?? "").trim(), company = String(card?.company ?? "").trim();
@@ -74,13 +82,17 @@ const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`);
 export function matchResult(card, results) {
   const hits = (results ?? []).filter((r) => nameMatches(card?.name, r?.name));
   if (hits.length === 0) return null;
-  if (hits.length === 1) return hits[0];
+  if (hits.length === 1) return isCommonName(card?.name) ? { ...hits[0], nameOnly: true } : hits[0];
   const company = normName(card?.company);
   if (company) {
     // brand word only: substring also covers "chez X", "bei X", "@ X" and subsidiaries/variants "X ..."
     const c = hits.filter((r) => evidence(r).includes(brand(company)));
     if (c.length === 1) return c[0];
     if (c.length > 1) return null;
+  } else if (isCommonName(card?.name)) {
+    // common name with no company on the card: never trust a hit silently — only an exact unique full-name hit becomes a candidate
+    const exact = hits.filter((r) => normName(r.name) === normName(card?.name));
+    return exact.length === 1 ? { ...exact[0], nameOnly: true } : null;
   }
   const full = normName(card?.name);
   const exact = hits.filter((r) => normName(r.name) === full);
@@ -189,6 +201,14 @@ function selfcheck() {
   eq("queries", searchQueries({ name: "Ana Beispiel", company: "Acme Invent" }), ["Ana Beispiel Acme Invent", "Ana Beispiel Acme", "Ana Beispiel"]);
   eq("queries1", searchQueries({ name: "Ana Beispiel", company: "Acme" }), ["Ana Beispiel Acme", "Ana Beispiel"]);
   eq("queries0", searchQueries({ name: "Ana Beispiel", company: "" }), ["Ana Beispiel"]);
+  eq("common1", isCommonName("Alex Smith"), true);
+  eq("common2", isCommonName("Carlos Diaz"), true);
+  eq("common3", isCommonName("Jose Maria Beispiel"), false);
+  eq("common4", isCommonName("Ann-Marie Robinson"), false);
+  eq("common5", isCommonName("Alex Smith Smith"), true);
+  eq("common6", isCommonName(""), false);
+  const nm1 = matchResult({ name: "Alex Smith", company: "" }, [R("Alex Smith", "Dev at Foo", "u1")]);
+  eq("nameonly-single-common", [nm1?.url, nm1?.nameOnly], ["u1", true]);
   const ev = parseItem(listItems(["- listitem:", '  - link "Ana Beispiel Ana Beispiel , &" [ref=s1]', '  - text: "• 2nd"', "  - text: Lead | Acme Switzerland - Consulting"].join("\n"))[0]);
   eq("ev-name", ev.name, "Ana Beispiel");
   eq("ev-match", matchResult({ name: "Ana Beispiel", company: "Acme Invent" }, [{ ...ev, url: "u1" }, { name: "Ana Beispiel", headline: "Other Co", url: "u2" }])?.url, "u1");
