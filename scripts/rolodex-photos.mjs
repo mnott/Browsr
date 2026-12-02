@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { pickPhoto } from "./rolodex-pick.mjs";
+import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { orderCards, noPhotoSlugs, parsePriority } from "./rolodex-order.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -80,7 +81,11 @@ function setPhoto(c, rel) {
 }
 
 let n = 0, drops = 0;
-for (const c of queue.slice(0, MAX)) {
+const bridgeRetry = makeBridgeRetry({ log });
+const work = queue.slice(0, MAX);
+for (let i = 0; i < work.length; i++) {
+  const c = work[i];
+  let again = false;
   const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
   let tab;
   let paced = true;
@@ -103,11 +108,12 @@ for (const c of queue.slice(0, MAX)) {
     if (setPhoto(c, `_attachments/people/${c.out}.jpg`)) { n++; log(`ok ${n}: ${c.slug}`); }
   } catch (e) {
     log(`error ${c.slug}: ${e.message}`);
-    if (/not connected/i.test(e.message)) {
+    if (isBridgeDown(e)) {
       if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
       log("bridge not connected, waiting 90 s");
       paced = false;
       await sleep(90000);
+      again = bridgeRetry.retry(c.slug);
     } else if (/No current window/i.test(e.message)) {
       try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
       paced = false;
@@ -116,8 +122,10 @@ for (const c of queue.slice(0, MAX)) {
   } finally {
     if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
   }
+  if (again) { i--; continue; }
   if (paced) await sleep(20000 + Math.floor(Math.random() * 20000));
 }
+bridgeRetry.report();
 log(`run end: ${n} saved`);
 bc.close();
 process.exit(0);

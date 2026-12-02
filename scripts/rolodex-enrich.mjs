@@ -18,6 +18,7 @@ import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP } from "./linkedin-people.mjs";
 import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
+import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson, retireIfGone } from "./rolodex-experience.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -60,12 +61,15 @@ const linkedSlugs = new Set();
 const retired = new Set();
 const retiredCards = [];
 let guard = false;
+const bridgeRetry = makeBridgeRetry({ log });
 const pause = () => sleep(30000 + Math.floor(Math.random() * 15000));
 
 async function searchPass(list, retry = false) {
-  for (const c of list) {
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
     const key = c.out;
     let paced = true;
+    let again = false;
     let tab;
     const own = new Set(c.retiredSlugs ?? []);
     try {
@@ -103,11 +107,12 @@ async function searchPass(list, retry = false) {
     } catch (e) {
       if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
       log(`error ${key}: ${e.message}`);
-      if (/not connected/i.test(e.message)) {
+      if (isBridgeDown(e)) {
         if (++drops > 30) { log("bridge down 30 times, stopping"); break; }
         log("bridge not connected, waiting 90 s");
         paced = false;
         await sleep(90000);
+        again = bridgeRetry.retry(key);
       } else if (/No current window/i.test(e.message)) {
         try { execFileSync("osascript", ["-e", 'tell application "Google Chrome" to make new window']); log("opened a Chrome window"); } catch {}
         paced = false;
@@ -116,6 +121,7 @@ async function searchPass(list, retry = false) {
     } finally {
       if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
     }
+    if (again) { i--; continue; }
     if (paced) await pause();
   }
 }
@@ -127,7 +133,8 @@ const DIR = OUT;
 
 /** entries: { slug, key, card }. Fetch experience; a failing page is checked and, if the profile is gone, its URL is retired. */
 async function expPass(entries) {
-  for (const { slug, key, card } of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const { slug, key, card } = entries[i];
     if (stopped || guard) { stopped = true; break; }
     try {
       const st = await fetchExperience(bc, DIR, slug);
@@ -146,7 +153,11 @@ async function expPass(entries) {
       if (e.stop) { log(`STOP: LinkedIn guard text on experience for ${key}`); stopped = true; }
       else {
         log(`experience error ${key}: ${e.message}`);
-        if (/not connected/i.test(e.message)) break;
+        if (isBridgeDown(e)) {
+          await sleep(90000);
+          if (bridgeRetry.retry(`experience ${key}`)) { i--; continue; }
+          break;
+        }
         await pause();
       }
     }
@@ -175,6 +186,7 @@ if (!NOEXP) {
     } catch (e) { log(`experience import failed: ${e.message}`); }
   }
 }
+bridgeRetry.report();
 log(`run end: ${n} photos saved, ${imported} experience records imported`);
 bc.close();
 process.exit(0);

@@ -40,3 +40,41 @@ describe("rolodex-enrich candidate selection", () => {
     expect(card("name: X\nlinkedin_old: https://www.linkedin.com/in/z-9/").retiredSlugs).toEqual(["z-9"]);
   });
 });
+
+// @ts-expect-error plain mjs script module
+import { makeBridgeRetry, isBridgeDown } from "../scripts/bridge-retry.mjs";
+
+describe("bridge retry", () => {
+  // Same loop shape as the scripts: a failed card is re-run after the wait (i--), until the retries are used up.
+  async function run(cards: string[], failTimes: Record<string, number>) {
+    const logs: string[] = [];
+    const br = makeBridgeRetry({ log: (s: string) => logs.push(s) });
+    const done: string[] = [];
+    const calls: Record<string, number> = {};
+    for (let i = 0; i < cards.length; i++) {
+      const key = cards[i];
+      let again = false;
+      try {
+        calls[key] = (calls[key] ?? 0) + 1;
+        if (calls[key] <= (failTimes[key] ?? 0)) throw new Error("Browsr bridge not connected");
+        done.push(key);
+      } catch (e: any) {
+        if (isBridgeDown(e)) again = br.retry(key);
+      }
+      if (again) i--;
+    }
+    br.report();
+    return { done, logs, failed: br.failed };
+  }
+  it("fails once then succeeds: card processed", async () => {
+    const r = await run(["a", "b"], { a: 1 });
+    expect(r.done).toEqual(["a", "b"]);
+    expect(r.failed).toEqual([]);
+  });
+  it("fails 3 times: listed as bridge-failed, next card continues", async () => {
+    const r = await run(["a", "b"], { a: 3 });
+    expect(r.done).toEqual(["b"]);
+    expect(r.failed).toEqual(["a"]);
+    expect(r.logs).toContain("bridge-failed: a");
+  });
+});
