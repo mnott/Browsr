@@ -9,7 +9,8 @@
 // Only open_tab / page_text / dom_* reads / close_tab; no clicks, no typing. Stops on login wall / security check.
 // Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] [SINCE=YYYY-MM-DD]
 //        node rolodex-enrich.mjs [--dry-run] [--no-experience | --experience-only] [card.md ...]
-// Pace: one profile per 30-45 s. Log: <vault>/_sources/linkedin-experience/_enrich.log (slugs only, no names).
+// Priority: env PRIORITY_FILE (one card file name per line) goes first (rolodex-order.mjs), the rest alphabetically.
+// Pace: one profile per 2-3 min (linkedin-pace.mjs), daily cap, block pauses, one LinkedIn job at a time (lock). Log: <vault>/_sources/linkedin-experience/_enrich.log (slugs only, no names).
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -18,6 +19,8 @@ import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
+import { orderCards, parsePriority } from "./rolodex-order.mjs";
+import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining, planDay, formatPlan } from "./linkedin-pace.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson, retireIfGone } from "./rolodex-experience.mjs";
 
@@ -45,11 +48,27 @@ function readCard(f) {
 const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort();
 const EXPONLY = argv.includes("--experience-only");
 const NOEXP = argv.includes("--no-experience");
-const { search: queue, extra } = selectCandidates(names.map(readCard).filter(Boolean), { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
+const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
+const sel = selectCandidates(names.map(readCard).filter(Boolean), { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
+const queue = orderCards(sel.search, prio).cards;
+const extra = orderCards(sel.extra.map((x) => ({ ...x, file: x.card.file })), prio).cards;
+const cfg = paceConfig();
 console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}`);
 console.log(`linked without experience: ${NOEXP ? 0 : extra.length}`);
-if (DRY) { for (const c of queue) console.log(`  ${c.file}`); if (!NOEXP) for (const e of extra) console.log(`  experience: ${e.key}`); process.exit(0); }
+if (DRY) {
+  for (const c of queue) console.log(`  ${c.file}`);
+  if (!NOEXP) for (const e of extra) console.log(`  experience: ${e.key}`);
+  const pr = new Set(prio);
+  const swiss = queue.filter((c) => pr.has(c.file)).length;
+  const total = queue.length + (NOEXP ? 0 : extra.length);
+  console.log(`prioritised: ${swiss}, already done today: ${total ? cfg.dailyCap - remaining(VAULT, cfg) : 0}`);
+  console.log(formatPlan(planDay(cfg, { swiss, other: total - swiss }, cfg.dailyCap - remaining(VAULT, cfg)), cfg));
+  process.exit(0);
+}
 mkdirSync(OUT, { recursive: true });
+const lock = acquireLock(VAULT, "rolodex-enrich");
+if (!lock.ok) { console.error(`another LinkedIn job holds the lock: ${JSON.stringify(lock.holder)}`); process.exit(4); }
+process.on("exit", () => lock.release());
 mkdirSync(PHOTOS, { recursive: true });
 log(`candidates ${queue.length}, experience-only ${NOEXP ? 0 : extra.length}`);
 
@@ -63,7 +82,16 @@ const retiredCards = [];
 let guard = false;
 let signedOut = false;
 const bridgeRetry = makeBridgeRetry({ log });
-const pause = () => sleep(30000 + Math.floor(Math.random() * 15000));
+const pause = () => sleep(paceDelayMs(cfg));
+let opened = 0, capHit = false;
+/** Count one profile page visit/search against the daily cap; block pause after every blockSize profiles. */
+async function budget() {
+  if (capHit) return false;
+  if (opened > 0 && opened % cfg.blockSize === 0) { const ms = blockPauseMs(cfg); log(`block of ${cfg.blockSize} done, pausing ${Math.round(ms / 60000)} min`); await sleep(ms); }
+  if (!takeBudget(VAULT, cfg)) { capHit = true; guard = true; log("daily cap reached"); return false; }
+  opened++;
+  return true;
+}
 
 async function searchPass(list, retry = false) {
   for (let i = 0; i < list.length; i++) {
@@ -73,11 +101,12 @@ async function searchPass(list, retry = false) {
     let again = false;
     let tab;
     const own = new Set(c.retiredSlugs ?? []);
+    if (!(await budget())) break;
     try {
       let hit = null;
       const qs = searchQueries({ name: c.name, company: c.company });
       for (let i = 0; i < qs.length && !hit; i++) {
-        if (i) await sleep(8000 + Math.floor(Math.random() * 7000));
+        if (i) { await sleep(8000 + Math.floor(Math.random() * 7000)); }
         let res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
         if (retry) res = (res ?? []).filter((r) => { const s = slugFromUrl(r?.url).toLowerCase(); return !retired.has(s) && !own.has(s); });
         hit = matchResult({ name: c.name, company: c.company }, res);
@@ -87,7 +116,8 @@ async function searchPass(list, retry = false) {
       if (hit.degree) set.push("--degree", String(hit.degree));
       if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
       try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key, card: c }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
-      await sleep(30000 + Math.floor(Math.random() * 15000));
+      await pause();
+      if (!(await budget())) break;
       const r = await bc.send("open_tab", { url: hit.url, active: false });
       tab = r.id ?? r.tabId;
       await sleep(9000);
@@ -139,8 +169,9 @@ async function expPass(entries) {
   for (let i = 0; i < entries.length; i++) {
     const { slug, key, card } = entries[i];
     if (stopped || guard) { stopped = true; break; }
+    if (!existsSync(snapPaths(DIR, slug).snap) && !(await budget())) { stopped = true; break; }
     try {
-      const st = await fetchExperience(bc, DIR, slug);
+      const st = await fetchExperience(bc, DIR, slug, pause);
       log(`experience ${st}: ${key}`);
       if (st === "error") {
         await pause();

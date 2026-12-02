@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.linkedin-daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/node</string>
+    <string>/path/to/browsr/scripts/linkedin-daily.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ROLODEX_VAULT</key><string>/path/to/vault</string>
+    <key>ROLODEX_DIR</key><string>/path/to/rolodex</string>
+    <key>PRIORITY_FILE</key><string>/path/to/priority.txt</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>9</integer>
+    <key>Minute</key><integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key><string>/path/to/logs/linkedin-daily.out</string>
+  <key>StandardErrorPath</key><string>/path/to/logs/linkedin-daily.err</string>
+</dict>
+</plist>

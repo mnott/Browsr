@@ -2,6 +2,7 @@
 // For every Rolodex card with `linkedin:` and no `photo:`: opens /in/<slug>/, reads the profile
 // photo URL with dom_images (content-script DOM read, CSP-safe), downloads it, writes a JPEG (max 400 px)
 // to <vault>/_attachments/people/<card-file-slug>.jpg and adds `photo:` + `photo_source: linkedin` to the card.
+// Pace: one profile per 2-3 min (linkedin-pace.mjs), daily cap, block pauses, one LinkedIn job at a time (lock).
 // Stops on login wall, security check or rate-limit text. No clicks, no typing, only opens the profile URL.
 // Optional ROLODEX_DIR=<rolodex repo>: use its `photo set` CLI so the card shows the photo at once.
 // Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
@@ -16,6 +17,7 @@ import { pickPhoto } from "./rolodex-pick.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { orderCards, noPhotoSlugs, parsePriority } from "./rolodex-order.mjs";
+import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining } from "./linkedin-pace.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 if (!VAULT) { console.error("set ROLODEX_VAULT to the vault path"); process.exit(2); }
@@ -51,7 +53,11 @@ const queue = ordered.cards.filter((c) => !noPhoto.has(c.slug));
 const skipped = ordered.cards.length - queue.length;
 console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped} (already no photo), this run max ${MAX}`);
 if (DRY) { for (const c of queue.slice(0, Math.min(MAX, 10))) console.log(`  next: ${c.file}`); process.exit(0); }
+const cfg = paceConfig();
 mkdirSync(OUT, { recursive: true });
+const lock = acquireLock(VAULT, "rolodex-photos");
+if (!lock.ok) { console.error(`another LinkedIn job holds the lock: ${JSON.stringify(lock.holder)}`); process.exit(4); }
+process.on("exit", () => lock.release());
 mkdirSync(PHOTOS, { recursive: true });
 log(`candidates ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped}, this run max ${MAX}`);
 
@@ -81,12 +87,15 @@ function setPhoto(c, rel) {
   return setFrontmatter(c.file, rel);
 }
 
-let n = 0, drops = 0, signedOut = false;
+let n = 0, drops = 0, signedOut = false, opened = 0;
 const bridgeRetry = makeBridgeRetry({ log });
 const work = queue.slice(0, MAX);
 for (let i = 0; i < work.length; i++) {
   const c = work[i];
   let again = false;
+  if (!again && opened > 0 && opened % cfg.blockSize === 0) { const ms = blockPauseMs(cfg); log(`block of ${cfg.blockSize} done, pausing ${Math.round(ms / 60000)} min`); await sleep(ms); }
+  if (!takeBudget(VAULT, cfg)) { log("daily cap reached"); break; }
+  opened++;
   const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
   let tab;
   let paced = true;
@@ -125,7 +134,7 @@ for (let i = 0; i < work.length; i++) {
     if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
   }
   if (again) { i--; continue; }
-  if (paced) await sleep(20000 + Math.floor(Math.random() * 20000));
+  if (paced) await sleep(paceDelayMs(cfg));
 }
 bridgeRetry.report();
 log(`run end: ${n} saved`);
