@@ -149,6 +149,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     assert(planDay(cfg, { swiss: 80, other: 500 }).map((b) => b.size).join() === "35,35,30", "plan 35,35,30");
     assert(planDay(cfg, { swiss: 10, other: 5 }).map((b) => b.size).join() === "15", "plan limited by candidates");
     assert(planDay(cfg, {}, 100).length === 0, "plan empty when cap reached");
+    const { execFileSync } = await import("node:child_process");
+    const { readdirSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const dir = dirname(fileURLToPath(import.meta.url));
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".mjs"))) {
+      try { execFileSync(process.execPath, ["--check", join(dir, f)], { stdio: "pipe" }); } catch (e) { assert(false, `node --check ${f}: ${e.stderr}`); }
+    }
     console.log("self-check ok");
   } finally { rmSync(v, { recursive: true, force: true }); }
 }

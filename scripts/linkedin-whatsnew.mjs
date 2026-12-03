@@ -87,7 +87,7 @@ let clean = true, signedOut = false, loads = 0;
 const budget = () => takeBudget(VAULT, cfg);
 
 async function load(url, withLinks) {
-  if (loads++) await sleep(paceDelayMs(cfg, Math.random()));
+  if (loads++) await sleep(paceDelayMs(cfg));
   if (!budget()) { log("budget exhausted, stopping"); clean = false; return null; }
   let tab;
   try {

@@ -118,6 +118,7 @@ async function budget() {
 }
 
 async function searchPass(list, retry = false) {
+  let searched = 0;
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     const key = c.out;
