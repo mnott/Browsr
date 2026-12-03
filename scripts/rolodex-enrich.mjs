@@ -39,6 +39,19 @@ const OUT = join(VAULT, "_sources", "linkedin-experience");
 const LOG = join(OUT, "_enrich.log");
 const PHOTOS = join(VAULT, "_attachments", "people");
 const log = (s) => { const l = `${new Date().toISOString()} ${s}`; console.log(l); if (!DRY) appendFileSync(LOG, l + "\n"); };
+
+/** Append one line to "Update Queue.md", outside the managed rolodex:index block (which is auto-regenerated). */
+function queueLine(s) {
+  if (DRY) { console.log(`queue: ${s}`); return; }
+  const p = join(VAULT, "Update Queue.md");
+  const before = existsSync(p) ? readFileSync(p, "utf8") : "";
+  if (before.includes(s)) return;
+  const end = before.lastIndexOf("<!-- rolodex:index:end -->");
+  const head = end >= 0 ? before.slice(0, end + "<!-- rolodex:index:end -->".length) : (before ? before.trimEnd() + "\n\n" : "");
+  const tail = end >= 0 ? before.slice(end + "<!-- rolodex:index:end -->".length).trimStart() : "";
+  const body = [head, `- ${s}`, tail].filter((x) => x && x.trim()).join("\n\n") + "\n";
+  writeFileSync(p, body);
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fileSlug = (f) => normName(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
@@ -126,10 +139,22 @@ async function searchPass(list, retry = false) {
         if (!res?.length) break; // empty first query: no point trying further variants for this card
       }
       if (!hit) { log(`no match: ${key}`); continue; }
+      // A name-only match is never written as the card's linkedin link: it becomes a candidate the operator confirms.
+      if (hit.nameOnly) {
+        const cardName = c.name ?? c.file.replace(/\.md$/, "");
+        const base = c.file.replace(/^.*\//, "").replace(/\.md$/, "");
+        const link = base.startsWith("@ ") ? `[[${base}]]` : `[[${base}|${cardName}]]`;
+        queueLine(`confirm LinkedIn for ${link}: ${hit.url} (name only)`);
+        try {
+          rolodex(["linkedin", "candidate", "--vault", VAULT, "--file", c.file, "--url", hit.url]);
+          log(`candidate (name only): ${key}`);
+        } catch { log(`linkedin candidate failed: ${key}`); }
+        continue; // no experience/photo fetch for candidates
+      }
       const set = ["linkedin", "set", "--vault", VAULT, "--file", c.file, "--url", hit.url];
       if (hit.degree) set.push("--degree", String(hit.degree));
       if (hit.mutuals?.length) set.push("--mutuals", hit.mutuals.join("; "));
-      try { rolodex(set); log(hit.nameOnly ? `linked (name only): ${key}` : `linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key, card: c }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
+      try { rolodex(set); log(`linked: ${key}`); const sl = slugFromUrl(hit.url); if (sl) { linked.push({ slug: sl, key, card: c }); linkedSlugs.add(sl); } } catch { log(`linkedin set failed: ${key}`); continue; }
       await pause();
       if (!(await budget())) break;
       const r = await bc.send("open_tab", { url: hit.url, active: false });
