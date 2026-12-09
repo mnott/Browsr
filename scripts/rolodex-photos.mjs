@@ -9,6 +9,7 @@
 // Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
 // Slugs already logged as "no photo: <slug>" are skipped unless RETRY_NO_PHOTO=1.
 // Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
+import { resolveBun } from "./rolodex-env.mjs";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -80,7 +81,7 @@ function setPhoto(c, rel) {
   const dir = process.env.ROLODEX_DIR;
   if (dir) {
     try {
-      execFileSync("bun", ["src/cli.ts", "photo", "set", "--vault", VAULT, "--file", c.file, "--path", rel, "--source", "linkedin"], { cwd: dir, stdio: "ignore" });
+      execFileSync(resolveBun(), ["src/cli.ts", "photo", "set", "--vault", VAULT, "--file", c.file, "--path", rel, "--source", "linkedin"], { cwd: dir, stdio: "ignore" });
       return true;
     } catch { log(`photo set failed: ${c.slug}`); }
   }

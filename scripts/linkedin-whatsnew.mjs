@@ -6,6 +6,7 @@
 // Usage: ROLODEX_VAULT=<vault> ROLODEX_DIR=<rolodex repo> [BROWSR_DIST=<dir>] node linkedin-whatsnew.mjs [--dry-run]
 // State: <vault>/_sources/linkedin-experience/_whatsnew-state.json {lastConnectionsAt,lastMessagesAt,seen:[hashes]}, written after a clean run only.
 // Exit: 0 ok, 2 usage, 3 signed out, 4 locked, 5 budget exhausted / unclean run.
+import { resolveBun } from "./rolodex-env.mjs";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -52,7 +53,7 @@ mkdirSync(OUT, { recursive: true });
 const lock = acquireLock(VAULT, "whatsnew", new Date());
 if (!lock.ok) { console.error(`locked by ${JSON.stringify(lock.holder)}`); process.exit(4); }
 
-const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
+const rolodex = (args) => execFileSync(resolveBun(), ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
 const cardPath = (f) => join(VAULT, "Contacts", f);
 const cards = readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort()
   .map((f) => { const c = parseCard(readFileSync(cardPath(f), "utf8")); return c ? { ...c, file: f, name: c.name || f.replace(/\.md$/, "") } : null; }).filter(Boolean);

@@ -1,5 +1,6 @@
 // Experience step of rolodex-enrich: slug <-> snapshot path logic, read-only experience page fetch, JSON build + import.
 // Self-check (no network): node rolodex-experience.mjs --self-check
+import { resolveBun } from "./rolodex-env.mjs";
 import { existsSync, writeFileSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -116,13 +117,13 @@ export async function retireIfGone(bc, slug, retire) {
 /** Parse the given slugs' snapshots with the rolodex parser (bun) into a JSON file; returns record count. */
 export function buildJson(rdir, dir, slugs, outFile) {
   const helper = fileURLToPath(new URL("./rolodex-experience-json.ts", import.meta.url));
-  const o = execFileSync("bun", [helper, rdir, dir, outFile, ...slugs], { encoding: "utf8" });
+  const o = execFileSync(resolveBun(), [helper, rdir, dir, outFile, ...slugs], { encoding: "utf8" });
   return Number(o.trim()) || 0;
 }
 
 /** Import the JSON for just those cards into the vault (also refreshes the Experience section). */
 export function importJson(rdir, vault, file) {
-  return execFileSync("bun", ["src/cli.ts", "import", "experience", file, "--vault", vault], { cwd: rdir, encoding: "utf8" });
+  return execFileSync(resolveBun(), ["src/cli.ts", "import", "experience", file, "--vault", vault], { cwd: rdir, encoding: "utf8" });
 }
 
 if (process.argv[2] === "--self-check") {

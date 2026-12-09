@@ -78,3 +78,20 @@ describe("bridge retry", () => {
     expect(r.logs).toContain("bridge-failed: a");
   });
 });
+
+// @ts-expect-error plain mjs script module
+import { cardPath, cardRel, bunCandidates } from "../scripts/rolodex-env.mjs";
+
+describe("rolodex-env paths and bun lookup", () => {
+  const V = "/v/Vault";
+  it("never double-joins card paths", () => {
+    const want = "/v/Vault/Contacts/@ Eren S.md";
+    expect(cardPath(V, "/v/Vault/Contacts/@ Eren S.md")).toBe(want);
+    expect(cardPath(V, "Contacts/@ Eren S.md")).toBe(want);
+    expect(cardPath(V, "@ Eren S.md")).toBe(want);
+    expect(cardRel(V, "/v/Vault/Contacts/a.md")).toBe("a.md");
+  });
+  it("bun candidates: env BUN first, then ~/.bun/bin", () => {
+    expect(bunCandidates({ BUN: "/x/bun" }, "/h").slice(0, 2)).toEqual(["/x/bun", "/h/.bun/bin/bun"]);
+  });
+});

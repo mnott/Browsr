@@ -13,6 +13,7 @@
 //        node rolodex-enrich.mjs [--dry-run] [--no-experience | --experience-only] [card.md ...]
 // Priority: env PRIORITY_FILE (one card file name per line) goes first (rolodex-order.mjs), the rest alphabetically.
 // Pace: one profile per 2-3 min (linkedin-pace.mjs), daily cap, block pauses, one LinkedIn job at a time (lock). Log: <vault>/_sources/linkedin-experience/_enrich.log (slugs only, no names).
+import { resolveBun, cardRel, cardPath } from "./rolodex-env.mjs";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -55,8 +56,9 @@ function queueLine(s) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fileSlug = (f) => normName(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
-function readCard(f) {
-  const p = join(VAULT, "Contacts", f);
+function readCard(f0) {
+  const f = cardRel(VAULT, f0);
+  const p = cardPath(VAULT, f0);
   const c = parseCard(readFileSync(p, "utf8"));
   if (!c) return null;
   return { ...c, file: f, name: c.name || f.replace(/\.md$/, ""), created: c.created || statSync(p).birthtime.toISOString().slice(0, 10), out: fileSlug(f) };
@@ -69,7 +71,7 @@ const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.
 const allCards = names.map(readCard).filter(Boolean);
 const sel = selectCandidates(allCards, { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
 // linked cards without a photo (refresh target) — same frontmatter read as rolodex-photos.mjs
-const noPhoto = allCards.filter((c) => c.hasLinkedin && !/^photo:/m.test(readFileSync(join(VAULT, "Contacts", c.file), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""));
+const noPhoto = allCards.filter((c) => c.hasLinkedin && !/^photo:/m.test(readFileSync(cardPath(VAULT, c.file), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""));
 const queue = orderCards(sel.search, prio).cards;
 const extra = orderCards(sel.extra.map((x) => ({ ...x, file: x.card.file })), prio).cards;
 const photoQ = orderCards(noPhoto, prio).cards;
@@ -96,7 +98,9 @@ process.on("exit", () => lock.release());
 mkdirSync(PHOTOS, { recursive: true });
 log(`candidates ${queue.length}, experience-only ${NOEXP ? 0 : extra.length}`);
 
-const rolodex = (args) => execFileSync("bun", ["src/cli.ts", ...args], { cwd: RDIR, stdio: "ignore" });
+const rolodex = (args) => execFileSync(resolveBun(), ["src/cli.ts", ...args], { cwd: RDIR, stdio: ["ignore", "ignore", "pipe"] });
+const why = (e) => String(e?.stderr?.toString().trim().split("\n").pop() || e?.message || e).slice(0, 200);
+try { log(`bun: ${resolveBun()}`); } catch (e) { log(`FATAL ${e.message}`); process.exit(3); }
 const bc = await connect();
 let n = 0, drops = 0;
 const linked = [];
@@ -175,7 +179,7 @@ async function searchPass(list, retry = false) {
       try { execFileSync("sips", ["-s", "format", "jpeg", "-Z", "400", raw, "--out", jpg], { stdio: "ignore" }); }
       finally { try { unlinkSync(raw); } catch {} }
       try { rolodex(["photo", "set", "--vault", VAULT, "--file", c.file, "--path", `_attachments/people/${c.out}.jpg`, "--source", "linkedin"]); n++; log(`ok ${n}: ${key}`); }
-      catch { log(`photo set failed: ${key}`); }
+      catch (e) { log(`photo set failed: ${key}: ${why(e)}`); }
     } catch (e) {
       if (e.signedOut) { log(`STOP: signed out on search for ${key}`); signedOut = true; guard = true; break; }
       if (e.stop) { log(`STOP: LinkedIn guard text on search for ${key}`); guard = true; break; }
