@@ -92,6 +92,9 @@ export function searchQueries(card) {
   const fName = foldAscii(name), fCompany = foldAscii(company), fFirst = foldAscii(first);
   const parts = fName.split(/\s+/).filter(Boolean);
   const short = parts.length >= 2 ? `${parts[0].split("-")[0]} ${parts[parts.length - 1]}` : "";
+  const oparts = name.split(/\s+/).filter(Boolean);
+  const last = oparts.length >= 2 ? oparts[oparts.length - 1] : "";
+  const fLast = last ? parts[parts.length - 1] : "";
   return [...new Set([
     company && `${name} ${company}`,
     company && `${fName} ${fCompany}`,
@@ -101,6 +104,10 @@ export function searchQueries(card) {
     name,
     fName,
     short,
+    company && last && `${last} ${company}`,
+    company && last && `${fLast} ${fCompany}`,
+    last,
+    fLast,
   ].filter(Boolean).map((q) => q.replace(/\s+/g, " ").trim()))];
 }
 
@@ -239,10 +246,12 @@ function selfcheck() {
   eq("clean-mut", cleanName("Ana Beispiel is a mutual connection"), "Ana Beispiel");
   eq("clean-mut2", cleanName("Ana Beispiel & are mutual connections"), "Ana Beispiel");
   eq("clean-keep", cleanName("Ana Ana"), "Ana");
-  eq("queries", searchQueries({ name: "Ana Beispiel", company: "Acme Invent" }), ["Ana Beispiel Acme Invent", "Ana Beispiel Acme", "Ana Beispiel"]);
-  eq("queries1", searchQueries({ name: "Ana Beispiel", company: "Acme" }), ["Ana Beispiel Acme", "Ana Beispiel"]);
-  eq("queries0", searchQueries({ name: "Ana Beispiel", company: "" }), ["Ana Beispiel"]);
-  eq("queries-fold", searchQueries({ name: "Mihaela-Adriana Moro\u0219anu", company: "Acme" }), ["Mihaela-Adriana Moro\u0219anu Acme", "Mihaela-Adriana Morosanu Acme", "Mihaela Morosanu Acme", "Mihaela-Adriana Moro\u0219anu", "Mihaela-Adriana Morosanu", "Mihaela Morosanu"]);
+  eq("queries", searchQueries({ name: "Ana Beispiel", company: "Acme Invent" }), ["Ana Beispiel Acme Invent", "Ana Beispiel Acme", "Ana Beispiel", "Beispiel Acme Invent", "Beispiel"]);
+  eq("queries1", searchQueries({ name: "Ana Beispiel", company: "Acme" }), ["Ana Beispiel Acme", "Ana Beispiel", "Beispiel Acme", "Beispiel"]);
+  eq("queries0", searchQueries({ name: "Ana Beispiel", company: "" }), ["Ana Beispiel", "Beispiel"]);
+  eq("queries-fold", searchQueries({ name: "Mihaela-Adriana Moro\u0219anu", company: "Acme" }), ["Mihaela-Adriana Moro\u0219anu Acme", "Mihaela-Adriana Morosanu Acme", "Mihaela Morosanu Acme", "Mihaela-Adriana Moro\u0219anu", "Mihaela-Adriana Morosanu", "Mihaela Morosanu", "Moroșanu Acme", "Morosanu Acme", "Moroșanu", "Morosanu"]);
+  eq("surname-found", matchResult({ name: "Anna-Maria Testescu", company: "Acme" }, [R("Anna Testescu", "Dev at Acme", "u1")])?.url, "u1");
+  eq("surname-wrong-first", matchResult({ name: "Anna-Maria Testescu", company: "Acme" }, [R("Peter Testescu", "Dev at Acme", "u1")]), null);
   eq("cedilla", matchResult({ name: "Mihaela-Adriana Moro\u0219anu", company: "Acme" }, [R("Mihaela Moro\u015fanu", "Dev at Acme", "u1")])?.url, "u1");
   eq("fold-t", matchResult({ name: "Ana \u021aest", company: "" }, [R("Ana \u0162est", "", "u1")]) !== null, true);
   eq("fold-umlaut", foldAscii("J\u00fcrgen M\u00fcller \u00df"), "Jurgen Muller ss");
