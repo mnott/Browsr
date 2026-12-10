@@ -25,6 +25,12 @@ export function unlink(s) {
   return String(s ?? "").replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, t, a) => a || t).trim();
 }
 
+/** Date of the first History line mentioning "added" (e.g. "- 2026-12-09 added manually"), else "". */
+export function historyAddedDate(text) {
+  const m = /^[-*]?\s*(\d{4}-\d{2}-\d{2})\b[^\n]*\badded\b/im.exec(text.replace(/^---\n[\s\S]*?\n---/, ""));
+  return m ? m[1] : "";
+}
+
 /** Card text -> { name, company, created, hasLinkedin, linkedinUrl, hasExperience } or null without frontmatter. */
 export function parseCard(text) {
   const fm = /^---\n([\s\S]*?)\n---/.exec(text);
@@ -34,6 +40,7 @@ export function parseCard(text) {
     name: unlink(get("name")),
     company: unlink(get("company")),
     created: /^\d{4}-\d{2}-\d{2}/.exec(get("created"))?.[0] || "",
+    historyAdded: historyAddedDate(text),
     hasLinkedin: /^linkedin:/m.test(fm[1]),
     linkedinUrl: get("linkedin"),
     hasExperience: /^experience:/m.test(fm[1]),

@@ -61,7 +61,7 @@ function readCard(f0) {
   const p = cardPath(VAULT, f0);
   const c = parseCard(readFileSync(p, "utf8"));
   if (!c) return null;
-  return { ...c, file: f, name: c.name || f.replace(/\.md$/, ""), createdKnown: c.created, created: c.created || statSync(p).birthtime.toISOString().slice(0, 10), out: fileSlug(f) };
+  return { ...c, file: f, name: c.name || f.replace(/\.md$/, ""), createdKnown: c.created || c.historyAdded || "", created: c.created || c.historyAdded || statSync(p).birthtime.toISOString().slice(0, 10), out: fileSlug(f) };
 }
 
 const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort();

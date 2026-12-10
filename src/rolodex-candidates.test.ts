@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 // @ts-expect-error plain mjs script module
-import { parseCard, selectCandidates, retiredSlugs, orderSearch } from "../scripts/rolodex-candidates.mjs";
+import { historyAddedDate, parseCard, selectCandidates, retiredSlugs, orderSearch } from "../scripts/rolodex-candidates.mjs";
 
 const card = (fm: string) => parseCard(`---\n${fm}\n---\nbody`);
 const mk = (file: string, fm: string) => ({ ...card(fm), file });
@@ -164,5 +164,19 @@ describe("wiki-link company and 'new' classification", () => {
     expect(orderSearch([old], { today: "2026-12-10" })[0].reason).toBe("backlog");
     const fresh = { ...mk("n.md", "name: Nn\ncreated: 2026-12-05"), createdKnown: "2026-12-05" };
     expect(orderSearch([fresh], { today: "2026-12-10" })[0].reason).toBe("new");
+  });
+});
+
+describe("created from History 'added' line", () => {
+  const text = "---\nname: Placeholder\ncompany: X\n---\n## History\n- 2026-12-09 added manually\n";
+  it("parses the date and ranks the card as new", () => {
+    const c = parseCard(text)!;
+    expect(c.created).toBe("");
+    expect(c.historyAdded).toBe("2026-12-09");
+    const r = orderSearch([{ file: "p.md", ...c, createdKnown: c.created || c.historyAdded || "" }], { today: "2026-12-10" });
+    expect(r[0].reason).toBe("new");
+  });
+  it("ignores cards without an added line", () => {
+    expect(historyAddedDate("---\nname: A\n---\n- 2026-12-09 met at conf\n")).toBe("");
   });
 });
