@@ -5,10 +5,10 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { existsSync, mkdirSync as mkdirSyncSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync as mkdirSyncSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   EXTENSION_ID_RE,
   HOST_NAME,
@@ -58,6 +58,22 @@ function runCli(cwd: string, argv: string[]): { code: number; stdout: string; st
     stderr = String(e.stderr ?? "");
   }
   return { code, stdout, stderr };
+}
+
+
+/**
+ * Builds a throwaway copy of this package at `dir` (dist + package.json +
+ * linked node_modules) so the CLI's packageRoot is `dir`, not the checkout
+ * running the tests. Keeps worktree detection independent of where tests run.
+ */
+function makeFakePackage(dir: string): string {
+  mkdirSyncSync(join(dir, "src", "host"), { recursive: true });
+  cpSync(resolve("dist"), join(dir, "dist"), { recursive: true });
+  cpSync(resolve("extension"), join(dir, "extension"), { recursive: true });
+  copyFileSync(resolve("package.json"), join(dir, "package.json"));
+  copyFileSync(resolve("src/host/host.mjs"), join(dir, "src", "host", "host.mjs"));
+  symlinkSync(resolve("node_modules"), join(dir, "node_modules"));
+  return realpathSync(dir); // import.meta.url is realpath-based (macOS /tmp is a symlink)
 }
 
 /** Chrome's launcher file name, without importing the private constant. */
@@ -234,8 +250,9 @@ describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
   it("install refuses to run from a PAI worker worktree and names the stable repo", () => {
     const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
     mkdirSyncSync(fakePkg, { recursive: true });
+    const pkg = makeFakePackage(fakePkg);
     writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
-    const out = runCli(".", ["install", "--extension-id", "abcdefghijklmnopqrstuvwxyz012345"]);
+    const out = runCli(pkg, ["install", "--extension-id", "abcdefghijklmnopqrstuvwxyz012345"]);
     expect(out.code).toBe(1);
     expect(out.stderr + out.stdout).toMatch(/refusing to install from a PAI worker worktree/);
     expect(out.stderr + out.stdout).toMatch(/--allow-worktree/);
@@ -244,8 +261,9 @@ describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
   it("install proceeds with --allow-worktree (escape hatch)", () => {
     const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
     mkdirSyncSync(fakePkg, { recursive: true });
+    const pkg = makeFakePackage(fakePkg);
     writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
-    const out = runCli(".", [
+    const out = runCli(pkg, [
       "install",
       "--extension-id",
       "abcdefghijklmnopqrstuvwxyz012345",
@@ -283,8 +301,9 @@ describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
     const before = readFileSync(realConfig);
     const fakePkg = join(tmp, ".pai", "logs", "workers", "worktrees", "20261026-210107-35947");
     mkdirSyncSync(fakePkg, { recursive: true });
+    const pkg = makeFakePackage(fakePkg);
     writeFileSync(join(fakePkg, ".git"), "gitdir: /home/u/repo/.git/worktrees/x\n");
-    const out = runCli(".", [
+    const out = runCli(pkg, [
       "install",
       "--extension-id",
       "abcdefghijklmnopqrstuvwxyz012345",
