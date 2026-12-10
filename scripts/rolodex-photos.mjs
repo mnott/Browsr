@@ -7,7 +7,8 @@
 // Optional ROLODEX_DIR=<rolodex repo>: use its `photo set` CLI so the card shows the photo at once.
 // Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
 // Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
-// Slugs already logged as "no photo: <slug>" are skipped unless RETRY_NO_PHOTO=1.
+// "no photo: <slug>" is retried after 14 days (1st-degree first, after never-tried cards), at most 2 retries, then "no photo permanent: <slug>".
+// RETRY_NO_PHOTO=1 ignores the log completely.
 // Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
 import { resolveBun } from "./rolodex-env.mjs";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, existsSync } from "node:fs";
@@ -17,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
-import { orderCards, noPhotoSlugs, parsePriority } from "./rolodex-order.mjs";
+import { orderCards, planRetries, parsePriority } from "./rolodex-order.mjs";
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining } from "./linkedin-pace.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -44,15 +45,14 @@ for (const f of readdirSync(join(VAULT, "Contacts"))) {
   const nm = /^name: "?(.*?)"?\s*$/m.exec(fm[1]);
   const name = nm ? nm[1] : f.replace(/\.md$/, "");
   const slug = decodeURIComponent(m[2]).replace(/\/$/, "");
-  cards.push({ file: f, slug, name, out: fileSlug(f) });
+  cards.push({ file: f, slug, name, out: fileSlug(f), degree1: /^linkedin_degree: "?1"?\s*$/m.test(fm[1]) });
 }
 cards.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
 const ordered = orderCards(cards, prio);
-const noPhoto = process.env.RETRY_NO_PHOTO === "1" || !existsSync(LOG) ? new Set() : noPhotoSlugs(readFileSync(LOG, "utf8"));
-const queue = ordered.cards.filter((c) => !noPhoto.has(c.slug));
-const skipped = ordered.cards.length - queue.length;
-console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped} (already no photo), this run max ${MAX}`);
+const plan = planRetries(ordered.cards, existsSync(LOG) ? readFileSync(LOG, "utf8") : "", Date.now(), process.env.RETRY_NO_PHOTO === "1");
+const queue = plan.queue;
+console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, never tried ${plan.neverTried}, due retries ${plan.due}, waiting (<14d) ${plan.waiting}, permanent ${plan.permanent}, this run max ${MAX}`);
 if (DRY) { for (const c of queue.slice(0, Math.min(MAX, 10))) console.log(`  next: ${c.file}`); process.exit(0); }
 const cfg = paceConfig();
 mkdirSync(OUT, { recursive: true });
@@ -60,7 +60,8 @@ const lock = acquireLock(VAULT, "rolodex-photos");
 if (!lock.ok) { console.error(`another LinkedIn job holds the lock: ${JSON.stringify(lock.holder)}`); process.exit(4); }
 process.on("exit", () => lock.release());
 mkdirSync(PHOTOS, { recursive: true });
-log(`candidates ${queue.length}, prioritised ${ordered.prioritised}, skipped ${skipped}, this run max ${MAX}`);
+for (const slug of plan.newPermanent) log(`no photo permanent: ${slug}`);
+log(`candidates ${queue.length}, never tried ${plan.neverTried}, due retries ${plan.due}, waiting ${plan.waiting}, permanent ${plan.permanent}, this run max ${MAX}`);
 
 const { BridgeClient } = await import(pathToFileURL(join(DIST, "bridge-client.js")).href);
 const bc = new BridgeClient();
@@ -107,8 +108,13 @@ for (let i = 0; i < work.length; i++) {
     const pt = await bc.send("page_text", { tabId: tab });
     if (isSignedOut(pt)) { log(`STOP: signed out on ${c.slug}`); signedOut = true; break; }
     if (STOP.test(String(pt.text ?? pt ?? ""))) { log(`STOP: LinkedIn guard text on ${c.slug}`); break; }
-    const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
-    const pick = pickPhoto(di.images ?? [], c.name);
+    // photo may lazy-load after the fixed wait: poll the same tab up to 3 times, 3 s apart
+    let pick;
+    for (let k = 0; k < 3 && !pick; k++) {
+      if (k > 0) await sleep(3000);
+      const di = await bc.send("dom_images", { tabId: tab, minWidth: 80 });
+      pick = pickPhoto(di.images ?? [], c.name);
+    }
     if (!pick) { log(`no photo: ${c.slug}`); continue; }
     const res = await fetch(pick.src);
     if (!res.ok) { log(`download ${res.status}: ${c.slug}`); continue; }
