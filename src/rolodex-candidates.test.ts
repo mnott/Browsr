@@ -147,3 +147,22 @@ describe("matchResult folding", () => {
     expect(explainMatch(card, [R("Max Muster", "at Foo", "1"), R("Max Muster", "at Foo", "2")]).reason).toBe("ambiguous 2");
   });
 });
+
+describe("wiki-link company and 'new' classification", () => {
+  it("strips [[ ]] and alias from company and name", () => {
+    expect(card('name: "[[Ann Lee|Ann]]"\ncompany: "[[Capgemini]]"').company).toBe("Capgemini");
+    expect(card('name: "[[Ann Lee|Ann]]"\ncompany: "[[Capgemini]]"').name).toBe("Ann");
+    expect(card('company: "[[Mdf System|MDF]]"').company).toBe("MDF");
+  });
+  it("search query carries the plain company", async () => {
+    // @ts-expect-error plain mjs script module
+    const { searchQueries } = await import("../scripts/linkedin-parse.mjs");
+    expect(searchQueries({ name: "Ann Lee", company: "[[Capgemini]]" })[0]).toBe("Ann Lee Capgemini");
+  });
+  it("old card with recent file timestamp is not new", () => {
+    const old = { ...mk("o.md", "name: Oo"), created: "2026-12-09", createdKnown: "" };
+    expect(orderSearch([old], { today: "2026-12-10" })[0].reason).toBe("backlog");
+    const fresh = { ...mk("n.md", "name: Nn\ncreated: 2026-12-05"), createdKnown: "2026-12-05" };
+    expect(orderSearch([fresh], { today: "2026-12-10" })[0].reason).toBe("new");
+  });
+});

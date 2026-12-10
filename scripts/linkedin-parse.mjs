@@ -78,9 +78,11 @@ export function isCommonName(name) {
   return t.length <= 2;
 }
 
+const plain = (s) => String(s ?? "").replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, t, a) => a || t).trim();
+
 /** Search keyword ladder: "name company", "name brand", "name"; deduplicated. */
 export function searchQueries(card) {
-  const name = String(card?.name ?? "").trim(), company = String(card?.company ?? "").trim();
+  const name = plain(card?.name), company = plain(card?.company);
   const first = company.split(/\s+/).find((w) => normName(w).length > 2) || company.split(/\s+/)[0] || "";
   return [...new Set([company && `${name} ${company}`, first && `${name} ${first}`, name].filter(Boolean).map((q) => q.trim()))];
 }
@@ -92,7 +94,7 @@ export function explainMatch(card, results) {
   if (!results?.length) return { hit: null, reason: "no results" };
   const hits = results.filter((r) => nameMatches(card?.name, r?.name));
   if (hits.length === 0) return { hit: null, reason: "name mismatch" };
-  const company = normName(card?.company);
+  const company = normName(plain(card?.company));
   const b = company ? brand(company) : "";
   if (hits.length === 1) {
     if (b && evidence(hits[0]).includes(b)) return { hit: hits[0], reason: "ok" };

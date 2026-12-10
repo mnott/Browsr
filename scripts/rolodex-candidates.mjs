@@ -20,14 +20,19 @@ export function retiredSlugs(fmText) {
   return out;
 }
 
+/** "[[Target|Alias]]" -> "Alias", "[[Target]]" -> "Target"; plain text unchanged. */
+export function unlink(s) {
+  return String(s ?? "").replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, t, a) => a || t).trim();
+}
+
 /** Card text -> { name, company, created, hasLinkedin, linkedinUrl, hasExperience } or null without frontmatter. */
 export function parseCard(text) {
   const fm = /^---\n([\s\S]*?)\n---/.exec(text);
   if (!fm) return null;
   const get = (k) => { const m = new RegExp(`^${k}:[ \\t]*(.*)$`, "m").exec(fm[1]); return m ? unq(m[1]) : ""; };
   return {
-    name: get("name"),
-    company: get("company"),
+    name: unlink(get("name")),
+    company: unlink(get("company")),
     created: /^\d{4}-\d{2}-\d{2}/.exec(get("created"))?.[0] || "",
     hasLinkedin: /^linkedin:/m.test(fm[1]),
     linkedinUrl: get("linkedin"),
@@ -72,7 +77,8 @@ export function orderSearch(cards, { today, state = {}, newDays = 14, retryDays 
     const key = c.out ?? c.file;
     const last = state[key];
     if (last && t - dayNum(last) < retryDays) continue;
-    if (c.created && t - dayNum(c.created) <= newDays) fresh.push({ ...c, reason: "new" });
+    const made = c.createdKnown ?? c.created; // createdKnown: frontmatter date only, never a file timestamp
+    if (made && t - dayNum(made) <= newDays) fresh.push({ ...c, reason: "new" });
     else if (c.company && c.hasMail) active.push({ ...c, reason: "active" });
     else backlog.push({ ...c, reason: "backlog" });
   }
