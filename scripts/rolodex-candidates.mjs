@@ -33,6 +33,7 @@ export function parseCard(text) {
     linkedinUrl: get("linkedin"),
     hasExperience: /^experience:/m.test(fm[1]),
     retiredSlugs: retiredSlugs(fm[1]),
+    hasMail: /^(last_mail|last_contact|last_email|mail_count|mails?):/m.test(fm[1]),
   };
 }
 
@@ -54,4 +55,27 @@ export function selectCandidates(cards, { experienceOnly = false, explicit = fal
     extra.push({ slug, key: c.out ?? c.file, card: c });
   }
   return { search, extra };
+}
+
+const DAY = 86400000;
+const dayNum = (d) => Date.parse(d + "T00:00:00Z") / DAY;
+
+/**
+ * Order the search set: "new" (created within newDays, newest first), "active" (company set and mail activity),
+ * "backlog" (rest, incoming order). Cards whose last "no match" is younger than retryDays are dropped.
+ * state: { [key]: "YYYY-MM-DD" } of last no-match attempts. Returns [{ ...card, reason }].
+ */
+export function orderSearch(cards, { today, state = {}, newDays = 14, retryDays = 30 } = {}) {
+  const t = dayNum(today);
+  const fresh = [], active = [], backlog = [];
+  for (const c of cards) {
+    const key = c.out ?? c.file;
+    const last = state[key];
+    if (last && t - dayNum(last) < retryDays) continue;
+    if (c.created && t - dayNum(c.created) <= newDays) fresh.push({ ...c, reason: "new" });
+    else if (c.company && c.hasMail) active.push({ ...c, reason: "active" });
+    else backlog.push({ ...c, reason: "backlog" });
+  }
+  fresh.sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : 0));
+  return [...fresh, ...active, ...backlog];
 }

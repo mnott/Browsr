@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
-import { parseCard, selectCandidates } from "./rolodex-candidates.mjs";
+import { parseCard, selectCandidates, orderSearch } from "./rolodex-candidates.mjs";
 import { orderCards, parsePriority } from "./rolodex-order.mjs";
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining, planDay, formatPlan } from "./linkedin-pace.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
@@ -72,7 +72,13 @@ const allCards = names.map(readCard).filter(Boolean);
 const sel = selectCandidates(allCards, { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
 // linked cards without a photo (refresh target) — same frontmatter read as rolodex-photos.mjs
 const noPhoto = allCards.filter((c) => c.hasLinkedin && !/^photo:/m.test(readFileSync(cardPath(VAULT, c.file), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""));
-const queue = orderCards(sel.search, prio).cards;
+const STATE = join(OUT, "_search-state.json");
+let searchState = {};
+try { searchState = JSON.parse(readFileSync(STATE, "utf8")); } catch {}
+const today = new Date().toISOString().slice(0, 10);
+// priority file first, then new (newest first), active, backlog; recent no-match cards retried after 30 days
+const ordered = files.length ? sel.search : orderSearch(sel.search, { today, state: searchState });
+const queue = orderCards(ordered, prio).cards;
 const extra = orderCards(sel.extra.map((x) => ({ ...x, file: x.card.file })), prio).cards;
 const photoQ = orderCards(noPhoto, prio).cards;
 const cfg = paceConfig();
@@ -82,7 +88,7 @@ console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${
 if (DRY) {
   if (!NOEXP) for (const e of extra) console.log(`  refresh experience: ${e.key}`);
   if (!NOEXP) for (const p of photoQ) console.log(`  refresh photo: ${p.file}`);
-  for (const c of queue.slice(0, MAX_SEARCHES)) console.log(`  search: ${c.file}`);
+  for (const c of queue.slice(0, MAX_SEARCHES)) console.log(`  search: ${c.file} (${c.reason ?? "named"})`);
   if (queue.length > MAX_SEARCHES) console.log(`  (${queue.length - MAX_SEARCHES} search candidates deferred to a later day)`);
   const pr = new Set(prio);
   const swiss = extra.filter((c) => pr.has(c.file)).length + photoQ.filter((c) => pr.has(c.file)).length;
@@ -133,6 +139,7 @@ async function searchPass(list, retry = false) {
     if (searched >= MAX_SEARCHES) { log(`search cap ${MAX_SEARCHES} reached, deferring rest`); break; }
     if (!(await budget())) break;
     searched++; // one search unit per card, not per query variant
+    log(`search ${key} (${c.reason ?? "named"})`);
     try {
       let hit = null;
       const qs = searchQueries({ name: c.name, company: c.company });
@@ -143,7 +150,7 @@ async function searchPass(list, retry = false) {
         hit = matchResult({ name: c.name, company: c.company }, res);
         if (!res?.length) break; // empty first query: no point trying further variants for this card
       }
-      if (!hit) { log(`no match: ${key}`); continue; }
+      if (!hit) { log(`no match: ${key}`); searchState[key] = today; try { writeFileSync(STATE, JSON.stringify(searchState)); } catch {} continue; }
       // A name-only match is never written as the card's linkedin link: it becomes a candidate the operator confirms.
       if (hit.nameOnly) {
         const cardName = c.name ?? c.file.replace(/\.md$/, "");

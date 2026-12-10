@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 // @ts-expect-error plain mjs script module
-import { parseCard, selectCandidates, retiredSlugs } from "../scripts/rolodex-candidates.mjs";
+import { parseCard, selectCandidates, retiredSlugs, orderSearch } from "../scripts/rolodex-candidates.mjs";
 
 const card = (fm: string) => parseCard(`---\n${fm}\n---\nbody`);
 const mk = (file: string, fm: string) => ({ ...card(fm), file });
@@ -93,5 +93,25 @@ describe("rolodex-env paths and bun lookup", () => {
   });
   it("bun candidates: env BUN first, then ~/.bun/bin", () => {
     expect(bunCandidates({ BUN: "/x/bun" }, "/h").slice(0, 2)).toEqual(["/x/bun", "/h/.bun/bin/bun"]);
+  });
+});
+
+describe("orderSearch", () => {
+  const today = "2026-12-10";
+  const m = (file: string, fm: string) => ({ ...mk(file, fm), out: file });
+  const cs = [
+    m("a.md", "name: A\ncreated: 2025-01-01"),
+    m("c.md", "name: C\ncompany: X\nlast_mail: 2026-11-01\ncreated: 2025-02-01"),
+    m("m.md", "name: M\ncompany: Y\ncreated: 2026-12-09"),
+    m("t.md", "name: T\ncreated: 2026-12-01"),
+  ];
+  it("new newest-first, then active, then backlog, with reasons", () => {
+    const r = orderSearch(cs, { today });
+    expect(r.map((c: { file: string; reason: string }) => `${c.file}:${c.reason}`)).toEqual(["m.md:new", "t.md:new", "c.md:active", "a.md:backlog"]);
+  });
+  it("no-match retried at most once per 30 days", () => {
+    const f = (d: string) => orderSearch(cs, { today, state: { "a.md": d } }).map((c: { file: string }) => c.file);
+    expect(f("2026-11-20")).not.toContain("a.md");
+    expect(f("2026-11-10")).toContain("a.md");
   });
 });
