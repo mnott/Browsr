@@ -20,7 +20,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { explainMatch, normName, searchQueries } from "./linkedin-parse.mjs";
-import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
+import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT, assertSignedIn } from "./linkedin-people.mjs";
+import { extractWebsite, companyLinks, readSites, saveSites } from "./rolodex-company-site.mjs";
 import { parseCard, selectCandidates, orderSearch } from "./rolodex-candidates.mjs";
 import { orderCards, parsePriority } from "./rolodex-order.mjs";
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining, planDay, formatPlan } from "./linkedin-pace.mjs";
@@ -273,6 +274,47 @@ if (!NOEXP) {
       try { unlinkSync(jf); } catch {}
     } catch (e) { log(`experience import failed: ${e.message}`); }
   }
+}
+// Opt-in company websites: experience snapshots (already fetched) link /company/<slug>/. With ROLODEX_COMPANY_PAGES=N (default 0 = off)
+// open at most N company pages (same daily budget + pace, read-only page_text) and record "Website" -> <vault>/_sources/company-websites.json.
+const COMPANY_PAGES = Number(process.env.ROLODEX_COMPANY_PAGES ?? 0);
+if (!Number.isInteger(COMPANY_PAGES) || COMPANY_PAGES < 0) { log(`ROLODEX_COMPANY_PAGES invalid: ${process.env.ROLODEX_COMPANY_PAGES}`); }
+else if (COMPANY_PAGES > 0 && !NOEXP && !stopped && !guard) {
+  const known = readSites(VAULT);
+  const seen = new Set();
+  const todo = [];
+  for (const s of fetched) {
+    try {
+      for (const c of companyLinks(readFileSync(snapPaths(DIR, s).snap, "utf8"))) {
+        if (!c.name || seen.has(c.slug.toLowerCase()) || c.name in known) continue;
+        seen.add(c.slug.toLowerCase());
+        todo.push(c);
+      }
+    } catch {}
+  }
+  const found = {};
+  for (const c of todo.slice(0, COMPANY_PAGES)) {
+    if (stopped || guard || !(await budget())) break;
+    try {
+      const r = await bc.send("open_tab", { url: `https://www.linkedin.com/company/${encodeURIComponent(c.slug)}/about/`, active: false });
+      const tab = r.id ?? r.tabId;
+      try {
+        await sleep(9000);
+        const pt = await bc.send("page_text", { tabId: tab });
+        const t = String(pt.text ?? pt ?? "");
+        assertSignedIn(pt);
+        if (STOP.test(t)) { log(`STOP: LinkedIn guard text on company ${c.slug}`); stopped = true; break; }
+        const d = extractWebsite(t);
+        log(`company ${c.slug}: ${d ?? "no website"}`);
+        if (d) found[c.name] = d;
+      } finally { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
+    } catch (e) {
+      if (e.signedOut) { log(`STOP: signed out on company ${c.slug}`); signedOut = true; break; }
+      log(`company error ${c.slug}: ${e.message}`);
+    }
+    await pause();
+  }
+  if (Object.keys(found).length) log(`company websites: ${Object.keys(saveSites(VAULT, found)).length} total`);
 }
 bridgeRetry.report();
 log(`run end: ${n} photos saved, ${imported} experience records imported`);
