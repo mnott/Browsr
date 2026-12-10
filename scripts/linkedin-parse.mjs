@@ -80,11 +80,28 @@ export function isCommonName(name) {
 
 const plain = (s) => String(s ?? "").replace(/\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/g, (_, t, a) => a || t).trim();
 
-/** Search keyword ladder: "name company", "name brand", "name"; deduplicated. */
+/** ASCII fold keeping case: strips diacritics (ș/ş->s, ț/ţ->t, ä->a ...), ß->ss, ø/æ/œ/đ/ł. */
+export function foldAscii(s) {
+  return String(s ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ß/g, "ss").replace(/ø/g, "o").replace(/Ø/g, "O").replace(/æ/g, "ae").replace(/Æ/g, "Ae").replace(/œ/g, "oe").replace(/Œ/g, "Oe").replace(/[đð]/g, "d").replace(/[ĐÐ]/g, "D").replace(/ł/g, "l").replace(/Ł/g, "L");
+}
+
+/** Search keyword ladder, first hit wins: name+company, folded name+company, first given name+last+company (folded), name+brand, folded name. Deduplicated. */
 export function searchQueries(card) {
   const name = plain(card?.name), company = plain(card?.company);
   const first = company.split(/\s+/).find((w) => normName(w).length > 2) || company.split(/\s+/)[0] || "";
-  return [...new Set([company && `${name} ${company}`, first && `${name} ${first}`, name].filter(Boolean).map((q) => q.trim()))];
+  const fName = foldAscii(name), fCompany = foldAscii(company), fFirst = foldAscii(first);
+  const parts = fName.split(/\s+/).filter(Boolean);
+  const short = parts.length >= 2 ? `${parts[0].split("-")[0]} ${parts[parts.length - 1]}` : "";
+  return [...new Set([
+    company && `${name} ${company}`,
+    company && `${fName} ${fCompany}`,
+    company && short && `${short} ${fCompany}`,
+    first && `${name} ${first}`,
+    first && `${fName} ${fFirst}`,
+    name,
+    fName,
+    short,
+  ].filter(Boolean).map((q) => q.replace(/\s+/g, " ").trim()))];
 }
 
 const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`).split(" ").map(skeleton).join(" ");
@@ -225,6 +242,10 @@ function selfcheck() {
   eq("queries", searchQueries({ name: "Ana Beispiel", company: "Acme Invent" }), ["Ana Beispiel Acme Invent", "Ana Beispiel Acme", "Ana Beispiel"]);
   eq("queries1", searchQueries({ name: "Ana Beispiel", company: "Acme" }), ["Ana Beispiel Acme", "Ana Beispiel"]);
   eq("queries0", searchQueries({ name: "Ana Beispiel", company: "" }), ["Ana Beispiel"]);
+  eq("queries-fold", searchQueries({ name: "Mihaela-Adriana Moro\u0219anu", company: "Acme" }), ["Mihaela-Adriana Moro\u0219anu Acme", "Mihaela-Adriana Morosanu Acme", "Mihaela Morosanu Acme", "Mihaela-Adriana Moro\u0219anu", "Mihaela-Adriana Morosanu", "Mihaela Morosanu"]);
+  eq("cedilla", matchResult({ name: "Mihaela-Adriana Moro\u0219anu", company: "Acme" }, [R("Mihaela Moro\u015fanu", "Dev at Acme", "u1")])?.url, "u1");
+  eq("fold-t", matchResult({ name: "Ana \u021aest", company: "" }, [R("Ana \u0162est", "", "u1")]) !== null, true);
+  eq("fold-umlaut", foldAscii("J\u00fcrgen M\u00fcller \u00df"), "Jurgen Muller ss");
   eq("common1", isCommonName("Alex Smith"), true);
   eq("common2", isCommonName("Carlos Diaz"), true);
   eq("common3", isCommonName("Jose Maria Beispiel"), false);

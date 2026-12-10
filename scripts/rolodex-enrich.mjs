@@ -151,7 +151,6 @@ async function searchPass(list, retry = false) {
         hit = ex.hit;
         const top = (res ?? []).slice(0, 3).map((r) => `${r.name} | ${String(r.headline ?? "").slice(0, 60)}`).join(" ; ");
         log(`  query "${qs[i]}": ${res?.length ?? 0} results${top ? ` [${top}]` : ""} -> ${hit ? "match" : ex.reason}`);
-        if (!res?.length) { if (i < qs.length - 2) i = qs.length - 2; else break; } // empty: skip brand variant, try name only once
       }
       if (!hit) { log(`no match: ${key}`); searchState[key] = today; try { writeFileSync(STATE, JSON.stringify(searchState)); } catch {} continue; }
       // A name-only match is never written as the card's linkedin link: it becomes a candidate the operator confirms.
