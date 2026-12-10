@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error plain mjs script module
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, readCount, remaining, acquireLock, lockPath, counterPath, planDay, formatPlan } from "../scripts/linkedin-pace.mjs";
+// @ts-expect-error plain mjs script module
+import { decodeSlug, slugFromUrl, orderCards, planRetries, pullForward, parseNoPhotoLog } from "../scripts/rolodex-order.mjs";
+import { mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 let v: string;
 beforeEach(() => { v = mkdtempSync(join(tmpdir(), "pace-test-")); });
@@ -59,5 +64,43 @@ describe("linkedin pace", () => {
     expect(planDay(cfg, { swiss: 50, other: 50 }, 70).map((b: { size: number }) => b.size)).toEqual([30]);
     expect(planDay(cfg, {}, 100)).toEqual([]);
     expect(formatPlan(p, cfg)).toContain("block 3: 30 profiles");
+  });
+});
+
+describe("photo slugs and on-add fetch", () => {
+  const enc = "mihaela-moro%C5%9Fanu-579aaa186", dec = "mihaela-moroşanu-579aaa186";
+  it("decodes percent-encoded slugs the same everywhere", () => {
+    expect(decodeSlug(enc)).toBe(dec);
+    expect(decodeSlug(dec)).toBe(dec);
+    expect(decodeSlug("bad%zz")).toBe("bad%zz");
+    expect(slugFromUrl(`https://www.linkedin.com/in/${enc}/`)).toBe(dec);
+    const log = `2026-12-10T10:00:00Z no photo: ${enc}\n`;
+    expect([...parseNoPhotoLog(log).keys()]).toEqual([dec]);
+    expect(planRetries([{ slug: dec }], log, Date.parse("2026-12-11T00:00:00Z")).waiting).toBe(1);
+    expect(planRetries([{ slug: enc }], log, Date.parse("2026-12-11T00:00:00Z")).waiting).toBe(1);
+  });
+  it("priority matches by file name, url or slug", () => {
+    const cards = [{ file: "@ A.md", slug: "a" }, { file: "@ M.md", slug: dec }, { file: "@ Z.md", slug: "z" }];
+    expect(orderCards(cards, [`https://www.linkedin.com/in/${enc}/`]).cards[0].file).toBe("@ M.md");
+    expect(orderCards(cards, ["@ Z.md"]).cards[0].file).toBe("@ Z.md");
+  });
+  it("pullForward makes a hand-added card the batch's next profile", () => {
+    const q = [{ file: "1", slug: "a" }, { file: "2", slug: "b" }, { file: "3", slug: dec }, { file: "4", slug: "d" }];
+    expect(pullForward(q, 1, [enc])).toBe(1);
+    expect(q.map((c) => c.file)).toEqual(["1", "3", "2", "4"]);
+    expect(pullForward(q, 1, ["nobody"])).toBe(0);
+  });
+  it("ON_ADD dry-run lists the single prioritised card", () => {
+    mkdirSync(join(v, "Contacts"), { recursive: true });
+    writeFileSync(join(v, "Contacts", "@ Mihaela-Adriana Moroșanu.md"), `---\nname: Mihaela-Adriana Moroșanu\nlinkedin: https://www.linkedin.com/in/${enc}/\n---\n`);
+    writeFileSync(join(v, "Contacts", "@ Other.md"), `---\nname: Other\nlinkedin: https://www.linkedin.com/in/other-1/\n---\n`);
+    const pf = join(v, "prio.txt");
+    writeFileSync(pf, "@ Mihaela-Adriana Moroșanu.md\n");
+    const script = fileURLToPath(new URL("../scripts/rolodex-photos.mjs", import.meta.url));
+    const r = spawnSync(process.execPath, [script, "1", "--dry-run"], { encoding: "utf8", env: { ...process.env, ROLODEX_VAULT: v, PRIORITY_FILE: pf, ON_ADD: "1", RETRY_NO_PHOTO: "1" } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("prioritised 1");
+    expect(r.stdout).toContain("next: @ Mihaela-Adriana Moroșanu.md");
+    expect(r.stdout).not.toContain("next: @ Other.md");
   });
 });
