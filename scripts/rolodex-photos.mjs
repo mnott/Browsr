@@ -7,7 +7,7 @@
 // Optional ROLODEX_DIR=<rolodex repo>: use its `photo set` CLI so the card shows the photo at once.
 // Usage: ROLODEX_VAULT=<vault> [BROWSR_DIST=<dir with bridge-client.js>] node rolodex-photos.mjs [max=150] [--dry-run]
 // Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
-// "no photo: <slug>" is retried after 14 days (1st-degree first, after never-tried cards), at most 2 retries, then "no photo permanent: <slug>".
+// "no photo: <slug>" is retried forever with backoff 14 d, 30 d, then 60 d between tries (a later "ok" resets); 1st-degree first, after never-tried cards.
 // RETRY_NO_PHOTO=1 ignores the log completely.
 // Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
 import { resolveBun } from "./rolodex-env.mjs";
@@ -52,7 +52,7 @@ const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.
 const ordered = orderCards(cards, prio);
 const plan = planRetries(ordered.cards, existsSync(LOG) ? readFileSync(LOG, "utf8") : "", Date.now(), process.env.RETRY_NO_PHOTO === "1");
 const queue = plan.queue;
-console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, never tried ${plan.neverTried}, due retries ${plan.due}, waiting (<14d) ${plan.waiting}, permanent ${plan.permanent}, this run max ${MAX}`);
+console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, never tried ${plan.neverTried}, due retries ${plan.due} (1st-degree ${plan.due1} / other ${plan.dueOther}), waiting ${plan.waiting}, this run max ${MAX}`);
 if (DRY) { for (const c of queue.slice(0, Math.min(MAX, 10))) console.log(`  next: ${c.file}`); process.exit(0); }
 const cfg = paceConfig();
 mkdirSync(OUT, { recursive: true });
@@ -60,8 +60,7 @@ const lock = acquireLock(VAULT, "rolodex-photos");
 if (!lock.ok) { console.error(`another LinkedIn job holds the lock: ${JSON.stringify(lock.holder)}`); process.exit(4); }
 process.on("exit", () => lock.release());
 mkdirSync(PHOTOS, { recursive: true });
-for (const slug of plan.newPermanent) log(`no photo permanent: ${slug}`);
-log(`candidates ${queue.length}, never tried ${plan.neverTried}, due retries ${plan.due}, waiting ${plan.waiting}, permanent ${plan.permanent}, this run max ${MAX}`);
+log(`candidates ${queue.length}, never tried ${plan.neverTried}, due retries ${plan.due} (1st-degree ${plan.due1} / other ${plan.dueOther}), waiting ${plan.waiting}, this run max ${MAX}`);
 
 const { BridgeClient } = await import(pathToFileURL(join(DIST, "bridge-client.js")).href);
 const bc = new BridgeClient();
