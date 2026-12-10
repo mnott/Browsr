@@ -115,3 +115,35 @@ describe("orderSearch", () => {
     expect(f("2026-11-10")).toContain("a.md");
   });
 });
+
+import { matchResult, explainMatch } from "../scripts/linkedin-parse.mjs";
+describe("matchResult folding", () => {
+  const R = (name: string, headline: string, url: string) => ({ name, headline, current: "", url });
+  it("folds diacritics, transliteration, middle names, order, markers", () => {
+    expect(matchResult({ name: "Mara-Anna Sorescu", company: "Acme" }, [R("Mara Șorescu 🌟 • 2nd", "Dev at Acme Invent", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Mara-Anna Șorescu", company: "Acme" }, [R("Mara Sorescu", "Dev at Acme Invent", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Max Fluekiger", company: "Foo Data" }, [R("Max Flükiger", "Lead at Foo Data Switzerland", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Max Flükiger", company: "Foo Data" }, [R("Max Fluekiger", "x at Foo Data", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Max Strauß", company: "" }, [R("Max Strauss", "", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Max Muster", company: "Foo" }, [R("Muster Max", "at Foo", "u")])?.url).toBe("u");
+    expect(matchResult({ name: "Max Muster", company: "Foo" }, [R("Max Muster • 3rd degree connection", "at Foo", "u")])?.url).toBe("u");
+  });
+  it("folds company variants and & / and", () => {
+    const card = { name: "Max Muster", company: "Smith & Jones" };
+    const hits = [R("Max Muster", "Dev at Smith and Jones Ltd", "u1"), R("Max Muster", "Dev at Other", "u2")];
+    expect(matchResult(card, hits)?.url).toBe("u1");
+    expect(matchResult({ name: "Max Muster", company: "Foo Invent" }, [R("Max Muster", "Dev at Foo", "u1"), R("Max Muster", "Dev at Bar", "u2")])?.url).toBe("u1");
+  });
+  it("single name hit with company in headline is unambiguous", () => {
+    const m = matchResult({ name: "Max Muster", company: "Foo" }, [R("Max Muster", "Dev at Foo Switzerland", "u")]);
+    expect(m?.url).toBe("u");
+    expect(m?.nameOnly).toBeUndefined();
+  });
+  it("explains rejections", () => {
+    const card = { name: "Max Muster", company: "Foo" };
+    expect(explainMatch(card, []).reason).toBe("no results");
+    expect(explainMatch(card, [R("Other Person", "", "u")]).reason).toBe("name mismatch");
+    expect(explainMatch(card, [R("Max Muster", "a", "1"), R("Max Muster", "b", "2")]).reason).toMatch(/^company mismatch|^ambiguous/);
+    expect(explainMatch(card, [R("Max Muster", "at Foo", "1"), R("Max Muster", "at Foo", "2")]).reason).toBe("ambiguous 2");
+  });
+});

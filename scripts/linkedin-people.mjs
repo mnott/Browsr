@@ -24,6 +24,7 @@ export function isSignedOut(pageText, url) {
 export function assertSignedIn(pt) {
   if (isSignedOut(pt)) throw Object.assign(new Error("STOP: signed out"), { stop: true, signedOut: true });
 }
+const NO_RESULTS = /No results found|Keine Ergebnisse|Aucun résultat/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function connect(dist = process.env.BROWSR_DIST || fileURLToPath(new URL("../dist", import.meta.url))) {
@@ -66,11 +67,17 @@ export async function searchPeople(bc, urlOrTab) {
       tab = r.id ?? r.tabId;
       await sleep(9000);
     }
-    const pt = await bc.send("page_text", { tabId: tab });
-    const text = String(pt.text ?? pt ?? "");
-    assertSignedIn(pt);
-    if (STOP.test(text)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
-    const snap = await bc.send("snapshot", { tabId: tab });
+    let pt, text, snap;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      pt = await bc.send("page_text", { tabId: tab });
+      text = String(pt.text ?? pt ?? "");
+      assertSignedIn(pt);
+      if (STOP.test(text)) throw Object.assign(new Error("STOP: LinkedIn guard text"), { stop: true });
+      snap = await bc.send("snapshot", { tabId: tab });
+      // zero list items while the page shows results or is still loading: wait once and re-read (no extra page load)
+      if (attempt === 0 && own && listItems(snap.yaml).length === 0 && !NO_RESULTS.test(text)) { await sleep(6000); continue; }
+      break;
+    }
     const links = [];
     for (const m of String(snap.yaml ?? "").matchAll(/- link "((?:[^"\\]|\\.)*)" \[ref=(s\d+)[\s\]]/g)) {
       const label = cleanLabel(m[1]);

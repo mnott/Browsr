@@ -35,15 +35,23 @@ export function parseMutuals(text) {
     .filter((s) => s && !/^\d+\s+other/i.test(s) && !/^\d+$/.test(s));
 }
 
-const tokens = (s) => normName(s).split(" ").filter(Boolean);
+const DEGREE = /^(?:[123](?:st|nd|rd)|degree|connection|pro|dr|prof|mr|mrs|ms|phd|mba|msc|bsc)$/;
+/** Transliteration fold: ß->ss, ø/æ/đ/ł/ð/þ, then ae/oe/ue -> a/o/u so "ü" matches both "u" and "ue". */
+function skeleton(w) {
+  const t = w.replace(/ß/g, "ss").replace(/ø/g, "o").replace(/æ/g, "a").replace(/œ/g, "o").replace(/[đð]/g, "d").replace(/ł/g, "l").replace(/þ/g, "th").replace(/ı/g, "i");
+  return t.replace(/([aou])e/g, "$1");
+}
+const tokens = (s) => normName(s).split(" ").filter((w) => w && !DEGREE.test(w)).map(skeleton);
 function nameMatches(a, b) {
-  const na = normName(a), nb = normName(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
   const ta = tokens(a), tb = tokens(b);
+  if (!ta.length || !tb.length) return false;
+  if (ta.join(" ") === tb.join(" ")) return true;
   if (ta.length < 2 || tb.length < 2) return false;
   const first = (t) => t[0], last = (t) => t[t.length - 1];
-  return first(ta) === first(tb) && last(ta) === last(tb);
+  if (first(ta) === first(tb) && last(ta) === last(tb)) return true;
+  if (first(ta) === last(tb) && last(ta) === first(tb)) return true; // "Last First"
+  const [s, l] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  return s.every((w) => l.includes(w)); // middle names / hyphenated first names, any order
 }
 
 /** Collapse "X X" to "X" and drop trailing mutual-connection fragments (", &", " is a mutual connection"). */
@@ -55,10 +63,11 @@ export function cleanName(raw) {
   return n;
 }
 
+const BRAND_STOP = new Set(["and", "und", "the", "der", "die", "das", "los", "les", "del", "des", "gmbh", "inc", "ltd", "llc", "corp"]);
 /** First significant word of a company (the brand), folded. */
 export function brand(company) {
-  const c = normName(company);
-  return c.split(" ").find((w) => w.length > 2) || c;
+  const c = normName(company).split(" ").map(skeleton);
+  return c.find((w) => w.length > 2 && !BRAND_STOP.has(w)) || c.join(" ");
 }
 
 /** True when a name is too generic to trust without company evidence: <=2 tokens, or one token repeated (e.g. "alex smith smith"). */
@@ -76,27 +85,40 @@ export function searchQueries(card) {
   return [...new Set([company && `${name} ${company}`, first && `${name} ${first}`, name].filter(Boolean).map((q) => q.trim()))];
 }
 
-const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`);
+const evidence = (r) => normName(`${r?.headline ?? ""} ${r?.current ?? ""}`).split(" ").map(skeleton).join(" ");
 
-/** Best result for the card, or null when absent or ambiguous. `nameOnly` is set when accepted without company evidence among several name hits. */
-export function matchResult(card, results) {
-  const hits = (results ?? []).filter((r) => nameMatches(card?.name, r?.name));
-  if (hits.length === 0) return null;
-  if (hits.length === 1) return isCommonName(card?.name) ? { ...hits[0], nameOnly: true } : hits[0];
+/** Like matchResult but also says why not: {hit, reason}. reason: "no results" | "name mismatch" | "company mismatch" | "ambiguous n". */
+export function explainMatch(card, results) {
+  if (!results?.length) return { hit: null, reason: "no results" };
+  const hits = results.filter((r) => nameMatches(card?.name, r?.name));
+  if (hits.length === 0) return { hit: null, reason: "name mismatch" };
   const company = normName(card?.company);
+  const b = company ? brand(company) : "";
+  if (hits.length === 1) {
+    if (b && evidence(hits[0]).includes(b)) return { hit: hits[0], reason: "ok" };
+    if (b && !isCommonName(card?.name)) return { hit: hits[0], reason: "ok" };
+    if (b && !evidence(hits[0]).trim()) return { hit: { ...hits[0], nameOnly: true }, reason: "ok (name only)" };
+    if (b) return { hit: { ...hits[0], nameOnly: true }, reason: "ok (name only, company not in headline)" };
+    return { hit: isCommonName(card?.name) ? { ...hits[0], nameOnly: true } : hits[0], reason: "ok" };
+  }
   if (company) {
     // brand word only: substring also covers "chez X", "bei X", "@ X" and subsidiaries/variants "X ..."
-    const c = hits.filter((r) => evidence(r).includes(brand(company)));
-    if (c.length === 1) return c[0];
-    if (c.length > 1) return null;
+    const c = hits.filter((r) => evidence(r).includes(b));
+    if (c.length === 1) return { hit: c[0], reason: "ok" };
+    if (c.length > 1) return { hit: null, reason: `ambiguous ${c.length}` };
   } else if (isCommonName(card?.name)) {
-    // common name with no company on the card: never trust a hit silently — only an exact unique full-name hit becomes a candidate
     const exact = hits.filter((r) => normName(r.name) === normName(card?.name));
-    return exact.length === 1 ? { ...exact[0], nameOnly: true } : null;
+    return exact.length === 1 ? { hit: { ...exact[0], nameOnly: true }, reason: "ok (name only)" } : { hit: null, reason: `ambiguous ${hits.length}` };
   }
   const full = normName(card?.name);
   const exact = hits.filter((r) => normName(r.name) === full);
-  return exact.length === 1 ? { ...exact[0], nameOnly: true } : null;
+  if (exact.length === 1) return { hit: { ...exact[0], nameOnly: true }, reason: "ok (name only)" };
+  return { hit: null, reason: company ? `company mismatch (${hits.length} name hits)` : `ambiguous ${hits.length}` };
+}
+
+/** Best result for the card, or null when absent or ambiguous. `nameOnly` is set when accepted without company evidence among several name hits. */
+export function matchResult(card, results) {
+  return explainMatch(card, results).hit;
 }
 
 const ACTION = /^(Connect|Follow|Message|Save|Pending|Premium|Following|Next|Previous|See all|Try Premium|Status is .*)$/i;

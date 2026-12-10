@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { pickPhoto } from "./rolodex-pick.mjs";
-import { matchResult, normName, searchQueries } from "./linkedin-parse.mjs";
+import { explainMatch, normName, searchQueries } from "./linkedin-parse.mjs";
 import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { parseCard, selectCandidates, orderSearch } from "./rolodex-candidates.mjs";
 import { orderCards, parsePriority } from "./rolodex-order.mjs";
@@ -147,7 +147,10 @@ async function searchPass(list, retry = false) {
         if (i) { await sleep(8000 + Math.floor(Math.random() * 7000)); }
         let res = await searchPeople(bc, `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(qs[i])}`);
         if (retry) res = (res ?? []).filter((r) => { const s = slugFromUrl(r?.url).toLowerCase(); return !retired.has(s) && !own.has(s); });
-        hit = matchResult({ name: c.name, company: c.company }, res);
+        const ex = explainMatch({ name: c.name, company: c.company }, res);
+        hit = ex.hit;
+        const top = (res ?? []).slice(0, 3).map((r) => `${r.name} | ${String(r.headline ?? "").slice(0, 60)}`).join(" ; ");
+        log(`  query "${qs[i]}": ${res?.length ?? 0} results${top ? ` [${top}]` : ""} -> ${hit ? "match" : ex.reason}`);
         if (!res?.length) break; // empty first query: no point trying further variants for this card
       }
       if (!hit) { log(`no match: ${key}`); searchState[key] = today; try { writeFileSync(STATE, JSON.stringify(searchState)); } catch {} continue; }
