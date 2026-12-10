@@ -9,6 +9,9 @@
 // Env PRIORITY_FILE=<file>: one card file name per line; those cards go first in that order, the rest alphabetically.
 // "no photo: <slug>" is retried forever with backoff 14 d, 30 d, then 60 d between tries (a later "ok" resets); 1st-degree first, after never-tried cards.
 // RETRY_NO_PHOTO=1 ignores the log completely.
+// ON_ADD=1: single card fetched right after it was added by hand: no daily cap, no no-photo backoff; WAIT_LOCK=<s> waits that long for the
+// LinkedIn lock instead of exiting 4. The card is also appended to <vault>/_sources/linkedin-experience/_photo-next.txt, which a running batch reads
+// before each profile and pulls those cards forward, so the card is the batch's next profile.
 // Log: <vault>/_sources/linkedin-experience/_photos.log (slugs only, no names).
 import { resolveBun } from "./rolodex-env.mjs";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, unlinkSync, existsSync } from "node:fs";
@@ -18,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { pickPhoto } from "./rolodex-pick.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { isSignedOut, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
-import { orderCards, planRetries, parsePriority } from "./rolodex-order.mjs";
+import { orderCards, planRetries, parsePriority, decodeSlug, slugFromUrl, pullForward } from "./rolodex-order.mjs";
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining } from "./linkedin-pace.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
@@ -34,6 +37,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => String(s).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 const fileSlug = (f) => norm(f.replace(/\.md$/, "")).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
+const NEXT = join(OUT, "_photo-next.txt");
+const ON_ADD = process.env.ON_ADD === "1";
+function loadCards() {
 const cards = [];
 for (const f of readdirSync(join(VAULT, "Contacts"))) {
   if (!f.endsWith(".md")) continue;
@@ -44,21 +50,33 @@ for (const f of readdirSync(join(VAULT, "Contacts"))) {
   if (!m || /^photo:/m.test(fm[1])) continue;
   const nm = /^name: "?(.*?)"?\s*$/m.exec(fm[1]);
   const name = nm ? nm[1] : f.replace(/\.md$/, "");
-  const slug = decodeURIComponent(m[2]).replace(/\/$/, "");
+  const slug = decodeSlug(m[2]);
   cards.push({ file: f, slug, name, out: fileSlug(f), degree1: /^linkedin_degree: "?1"?\s*$/m.test(fm[1]) });
 }
 cards.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
 const ordered = orderCards(cards, prio);
 const plan = planRetries(ordered.cards, existsSync(LOG) ? readFileSync(LOG, "utf8") : "", Date.now(), process.env.RETRY_NO_PHOTO === "1");
-const queue = plan.queue;
+return { ordered, plan, prio };
+}
+let { ordered, plan, prio } = loadCards();
+let queue = plan.queue;
 console.log(`candidates (linkedin, no photo): ${queue.length}, prioritised ${ordered.prioritised}, never tried ${plan.neverTried}, due retries ${plan.due} (1st-degree ${plan.due1} / other ${plan.dueOther}), waiting ${plan.waiting}, this run max ${MAX}`);
 if (DRY) { for (const c of queue.slice(0, Math.min(MAX, 10))) console.log(`  next: ${c.file}`); process.exit(0); }
 const cfg = paceConfig();
 mkdirSync(OUT, { recursive: true });
-const lock = acquireLock(VAULT, "rolodex-photos");
+if (ON_ADD && prio.length) appendFileSync(NEXT, prio.join("\n") + "\n"); // a running batch pulls these forward
+const waitUntil = Date.now() + Number(process.env.WAIT_LOCK || 0) * 1000;
+let lock = acquireLock(VAULT, "rolodex-photos");
+while (!lock.ok && Date.now() < waitUntil) { await sleep(15000); lock = acquireLock(VAULT, "rolodex-photos"); }
 if (!lock.ok) { console.error(`another LinkedIn job holds the lock: ${JSON.stringify(lock.holder)}`); process.exit(4); }
 process.on("exit", () => lock.release());
+if (ON_ADD) {
+  // the batch may have fetched the card while we waited: reload, and drop our entry from the hand-off file
+  ({ ordered, plan, prio } = loadCards()); queue = plan.queue;
+  try { const keep = readFileSync(NEXT, "utf8").split(/\r?\n/).filter((l) => l && !prio.includes(l)); writeFileSync(NEXT, keep.length ? keep.join("\n") + "\n" : ""); } catch {}
+  if (process.env.PRIORITY_FILE) { try { unlinkSync(process.env.PRIORITY_FILE); } catch {} } // hand-off consumed
+}
 mkdirSync(PHOTOS, { recursive: true });
 log(`candidates ${queue.length}, never tried ${plan.neverTried}, due retries ${plan.due} (1st-degree ${plan.due1} / other ${plan.dueOther}), waiting ${plan.waiting}, this run max ${MAX}`);
 
@@ -90,14 +108,20 @@ function setPhoto(c, rel) {
 
 let n = 0, drops = 0, signedOut = false, opened = 0;
 const bridgeRetry = makeBridgeRetry({ log });
-const work = queue.slice(0, MAX);
-for (let i = 0; i < work.length; i++) {
+const work = queue.slice(); // full queue: a hand-added card beyond MAX can still be pulled forward
+for (let i = 0; i < Math.min(work.length, MAX); i++) {
+  if (!ON_ADD && existsSync(NEXT)) {
+    // hand-added cards jump the queue: the batch's next profile
+    let names = [];
+    try { names = parsePriority(readFileSync(NEXT, "utf8")); writeFileSync(NEXT, ""); } catch {}
+    if (names.length) { const k = pullForward(work, i, names); if (k) log(`hand-added card(s) pulled forward: ${k}`); }
+  }
   const c = work[i];
   let again = false;
   if (!again && opened > 0 && opened % cfg.blockSize === 0) { const ms = blockPauseMs(cfg); log(`block of ${cfg.blockSize} done, pausing ${Math.round(ms / 60000)} min`); await sleep(ms); }
-  if (!takeBudget(VAULT, cfg)) { log("daily cap reached"); break; }
+  if (!ON_ADD && !takeBudget(VAULT, cfg)) { log("daily cap reached"); break; }
   opened++;
-  const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`;
+  const url = `https://www.linkedin.com/in/${encodeURIComponent(c.slug)}/`; // decoded slug, encoded once
   let tab;
   let paced = true;
   try {
@@ -140,7 +164,7 @@ for (let i = 0; i < work.length; i++) {
     if (tab !== undefined) { try { await bc.send("close_tab", { tabId: tab }); } catch {} }
   }
   if (again) { i--; continue; }
-  if (paced) await sleep(paceDelayMs(cfg));
+  if (paced && !ON_ADD) await sleep(paceDelayMs(cfg));
 }
 bridgeRetry.report();
 log(`run end: ${n} saved`);

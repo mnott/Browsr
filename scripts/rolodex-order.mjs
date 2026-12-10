@@ -1,19 +1,45 @@
 // Candidate ordering and no-photo backoff (14/30/60 d, repeating, never permanent) for rolodex-photos.mjs. Run directly for a self-check.
 import { fileURLToPath } from "node:url";
 
+/** Slug as stored in cards and the log: percent-decoded (malformed escapes kept raw), NFC. "moro%C5%9Fanu-1" and "moroşanu-1" are the same slug. */
+export function decodeSlug(s) {
+  let x = String(s).trim().replace(/\/+$/, "");
+  try { x = decodeURIComponent(x); } catch { /* keep raw */ }
+  return x.normalize("NFC");
+}
+
+/** Slug of a linkedin /in/ url or bare slug, decoded; "" when none. */
+export function slugFromUrl(s) {
+  const m = /\/in\/([^/\s?#]+)/.exec(String(s));
+  return decodeSlug(m ? m[1] : /^[^/\s?#]+$/.test(String(s).trim()) ? String(s) : "");
+}
+
+/** Move the cards named in `names` (file names, linkedin urls or slugs) that sit at index >= from in `queue` to index `from`, keeping their order. Returns how many moved. */
+export function pullForward(queue, from, names) {
+  const want = names.map((n) => String(n).trim()).filter(Boolean);
+  const hit = (c) => want.some((n) => n === c.file || decodeSlug(n) === decodeSlug(c.slug) || slugFromUrl(n) === decodeSlug(c.slug));
+  const rest = queue.slice(from);
+  const first = rest.filter(hit), others = rest.filter((c) => !hit(c));
+  queue.splice(from, rest.length, ...first, ...others);
+  return first.length;
+}
+
 /** Cards named in `priority` (file names) first, in that order; the rest keep their incoming (alphabetical) order. */
 export function orderCards(cards, priority) {
   const rank = new Map();
   priority.forEach((f, i) => { if (!rank.has(f)) rank.set(f, i); });
-  const first = cards.filter((c) => rank.has(c.file)).sort((a, b) => rank.get(a.file) - rank.get(b.file));
-  const rest = cards.filter((c) => !rank.has(c.file));
+  const bySlug = new Map();
+  priority.forEach((f, i) => { const s = slugFromUrl(f); if (s && /linkedin\.com\/in\//.test(f) && !bySlug.has(s)) bySlug.set(s, i); });
+  const rk = (c) => rank.get(c.file) ?? bySlug.get(decodeSlug(c.slug));
+  const first = cards.filter((c) => rk(c) !== undefined).sort((a, b) => rk(a) - rk(b));
+  const rest = cards.filter((c) => rk(c) === undefined);
   return { cards: [...first, ...rest], prioritised: first.length };
 }
 
 /** Slugs with a "no photo: <slug>" line in the log text. */
 export function noPhotoSlugs(logText) {
   const s = new Set();
-  for (const m of String(logText).matchAll(/\bno photo: (\S+)\s*$/gm)) s.add(m[1]);
+  for (const m of String(logText).matchAll(/\bno photo: (\S+)\s*$/gm)) s.add(decodeSlug(m[1]));
   return s;
 }
 
@@ -25,9 +51,9 @@ export function parseNoPhotoLog(logText) {
   const m = new Map();
   for (const line of String(logText).split(/\r?\n/)) {
     let x = /^(\S+)\s+no photo: (\S+)\s*$/.exec(line);
-    if (x) { const e = m.get(x[2]) ?? { count: 0, last: 0 }; e.count++; const t = Date.parse(x[1]); e.last = Number.isNaN(t) ? e.last : t; m.set(x[2], e); continue; }
+    if (x) { const k = decodeSlug(x[2]); const e = m.get(k) ?? { count: 0, last: 0 }; e.count++; const t = Date.parse(x[1]); e.last = Number.isNaN(t) ? e.last : t; m.set(k, e); continue; }
     x = /^\S+\s+ok \d+: (\S+)\s*$/.exec(line);
-    if (x) m.delete(x[1]);
+    if (x) m.delete(decodeSlug(x[1]));
   }
   return m;
 }
@@ -42,7 +68,7 @@ export function planRetries(cards, logText, now = Date.now(), override = false) 
   const fresh = [], due = [];
   let waiting = 0;
   for (const c of cards) {
-    const e = st.get(c.slug);
+    const e = st.get(decodeSlug(c.slug));
     if (!e) { fresh.push(c); continue; }
     if (now - e.last < backoffDays(e.count) * 86400000) { waiting++; continue; }
     due.push(c);
