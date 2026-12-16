@@ -52,19 +52,24 @@ export function parseCard(text) {
 /**
  * cards: [{ file, hasLinkedin, linkedinUrl, hasExperience, created }]. Returns
  *  search: cards to search/photo (no linkedin; none in experience-only mode),
- *  extra: already-linked cards without experience as { slug, key } for the experience pass.
+ *  extra: already-linked cards without experience, plus the ones named in `refresh` (changed company/position),
+ *         as { slug, key, changed } for the experience pass.
  * explicit = cards were named on the command line (SINCE then does not apply to the search set).
+ * refresh = card file names from `_refresh.txt` (see rolodex-refresh.mjs), re-crawled even with experience.
  */
-export function selectCandidates(cards, { experienceOnly = false, explicit = false, since = "" } = {}) {
+export function selectCandidates(cards, { experienceOnly = false, explicit = false, since = "", refresh = new Set() } = {}) {
   const search = experienceOnly ? [] : cards.filter((c) => !c.hasLinkedin && (explicit || !since || c.created >= since));
+  const listed = new Set([...refresh].map((r) => String(r).replace(/^.*\//, "").trim().toLowerCase()));
   const extra = [];
   const seen = new Set();
   for (const c of cards) {
-    if (!c.hasLinkedin || c.hasExperience) continue;
+    if (!c.hasLinkedin) continue;
+    const changed = [c.file, c.out].some((k) => listed.has(String(k ?? "").replace(/^.*\//, "").trim().toLowerCase()));
+    if (c.hasExperience && !changed) continue;
     const slug = slugFromUrl(c.linkedinUrl);
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
-    extra.push({ slug, key: c.out ?? c.file, card: c });
+    extra.push({ slug, key: c.out ?? c.file, card: c, ...(changed ? { changed: true } : {}) });
   }
   return { search, extra };
 }

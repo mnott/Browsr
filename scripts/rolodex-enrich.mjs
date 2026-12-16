@@ -4,6 +4,8 @@
 // Then, for the linked cards, the career history: /in/<slug>/details/experience/ -> <slug>.snap.txt (+ .txt) unless present,
 // parsed with the rolodex parser and imported (`import experience <json>`) once at the end. --no-experience skips this.
 // Linked cards without `experience:` are included in that pass; --experience-only runs only it (no search, no photo).
+// Cards listed in <vault>/_sources/linkedin-experience/_refresh.txt (written by `linkedin diff --apply`) are re-crawled even with
+// `experience:` and count as prioritised; a line is removed once the fetch succeeds, failures stay listed (rolodex-refresh.mjs).
 // Order: refresh (experience + photo of linked cards) BEFORE any search; searches are capped at MAX_SEARCHES/day (env, default 15),
 // one budget unit per card (not per query variant), and the first empty query stops further variants for that card.
 // If the experience page fails twice, the main profile page is checked; when LinkedIn says it no longer exists, the card's URL is
@@ -24,6 +26,7 @@ import { searchPeople, connect, STOP, isSignedOut, SIGNED_OUT_EXIT, assertSigned
 import { extractWebsite, companyLinks, readSites, saveSites } from "./rolodex-company-site.mjs";
 import { parseCard, selectCandidates, orderSearch } from "./rolodex-candidates.mjs";
 import { orderCards, parsePriority } from "./rolodex-order.mjs";
+import { readRefresh, clearRefresh } from "./rolodex-refresh.mjs";
 import { paceConfig, paceDelayMs, blockPauseMs, takeBudget, acquireLock, remaining, planDay, formatPlan } from "./linkedin-pace.mjs";
 import { makeBridgeRetry, isBridgeDown } from "./bridge-retry.mjs";
 import { slugFromUrl, snapPaths, fetchExperience, buildJson, importJson, retireIfGone } from "./rolodex-experience.mjs";
@@ -68,9 +71,13 @@ function readCard(f0) {
 const names = files.length ? files : readdirSync(join(VAULT, "Contacts")).filter((f) => f.endsWith(".md")).sort();
 const EXPONLY = argv.includes("--experience-only");
 const NOEXP = argv.includes("--no-experience");
-const prio = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
+const prio0 = process.env.PRIORITY_FILE ? parsePriority(readFileSync(process.env.PRIORITY_FILE, "utf8")) : [];
 const allCards = names.map(readCard).filter(Boolean);
-const sel = selectCandidates(allCards, { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE });
+// `_refresh.txt` (linkedin diff --apply): cards whose company/position changed are re-crawled even with experience, and count as prioritised.
+const refresh = readRefresh(OUT);
+const refreshKeys = new Set(refresh.map((f) => f.replace(/^.*\//, "").toLowerCase()));
+const prio = [...prio0, ...refresh.filter((f) => !prio0.includes(f))];
+const sel = selectCandidates(allCards, { experienceOnly: EXPONLY, explicit: files.length > 0, since: SINCE, refresh: refreshKeys });
 // linked cards without a photo (refresh target) — same frontmatter read as rolodex-photos.mjs
 const noPhoto = allCards.filter((c) => c.hasLinkedin && !/^photo:/m.test(readFileSync(cardPath(VAULT, c.file), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""));
 const STATE = join(OUT, "_search-state.json");
@@ -87,7 +94,7 @@ console.log(`linked without experience: ${NOEXP ? 0 : extra.length}`);
 console.log(`linked without photo: ${NOEXP ? 0 : photoQ.length}`);
 console.log(`candidates (no linkedin${SINCE ? `, created >= ${SINCE}` : ""}): ${queue.length}, searches/day cap ${MAX_SEARCHES}`);
 if (DRY) {
-  if (!NOEXP) for (const e of extra) console.log(`  refresh experience: ${e.key}`);
+  if (!NOEXP) for (const e of extra) console.log(`  refresh experience: ${e.key}${e.changed ? " (changed)" : ""}`);
   if (!NOEXP) for (const p of photoQ) console.log(`  refresh photo: ${p.file}`);
   for (const c of queue.slice(0, MAX_SEARCHES)) console.log(`  search: ${c.file} (${c.reason ?? "named"})`);
   if (queue.length > MAX_SEARCHES) console.log(`  (${queue.length - MAX_SEARCHES} search candidates deferred to a later day)`);
@@ -235,7 +242,12 @@ async function expPass(entries) {
           retired.add(slug.toLowerCase());
           retiredCards.push({ ...card, retiredSlugs: [...(card.retiredSlugs ?? []), slug.toLowerCase()] });
         }
-      } else fetched.push(slug);
+      } else {
+        fetched.push(slug);
+        if (refreshKeys.has(String(card.file).replace(/^.*\//, "").toLowerCase())) {
+          try { log(`refresh cleared: ${key} (${clearRefresh(DIR, card.file).length} left)`); } catch (e) { log(`refresh clear failed: ${key}: ${e.message}`); }
+        }
+      }
       if (st === "saved" || st === "error") await pause();
     } catch (e) {
       if (e.signedOut) { log(`STOP: signed out on experience for ${key}`); signedOut = true; stopped = true; }
