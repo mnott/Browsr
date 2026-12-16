@@ -56,6 +56,8 @@ Full walkthrough and troubleshooting: [docs/browsr.md](docs/browsr.md).
 | `tab_close {tab}` | Close a tab |
 | `dom_snapshot {tab}` | A11y-tree YAML of the page, with `[ref=sN]` ids |
 | `dom_click {tab, ref}` | Click an element (scrolls into view first) |
+| `dom_scroll {tab, ref?}` | Scroll a ref into view (or the page to the bottom) without clicking |
+| `extension_reload {}` | Reload the extension (new build without chrome://extensions) |
 | `dom_type {tab, ref, text, mode?}` | Focus an element and type into it; `mode: "replace"` overwrites |
 | `dom_select_option {tab, ref, value?/label?/index?}` | Pick an option in a native `<select>` (its ref or any option ref) |
 | `dom_set_checked {tab, ref, checked}` | Set a checkbox/radio state (clicks only when it differs) |

@@ -49,7 +49,7 @@ async function connectedPair(bridge: { send: (c: string, p?: Record<string, unkn
 // ---------------------------------------------------------------------------
 
 describe("browser MCP tool → wire command mapping", () => {
-  it("exposes exactly the 17 tools", () => {
+  it("exposes exactly the 19 tools", () => {
     expect(BROWSER_TOOLS.map((t) => t.name)).toEqual([
       "browsr_version",
       "tabs_list",
@@ -58,6 +58,8 @@ describe("browser MCP tool → wire command mapping", () => {
       "tab_close",
       "dom_snapshot",
       "dom_click",
+      "dom_scroll",
+      "extension_reload",
       "dom_type",
       "dom_select_option",
       "dom_set_checked",
@@ -80,6 +82,9 @@ describe("browser MCP tool → wire command mapping", () => {
     ["tab_close", { tab: 7 }, "close_tab", { tabId: 7 }],
     ["dom_snapshot", { tab: 3 }, "snapshot", { tabId: 3 }],
     ["dom_click", { tab: 3, ref: "s5" }, "click", { tabId: 3, ref: "s5" }],
+    ["dom_scroll", { tab: 3, ref: "s5" }, "scroll", { tabId: 3, ref: "s5" }],
+    ["dom_scroll", { tab: 3 }, "scroll", { tabId: 3 }],
+    ["extension_reload", {}, "reload", {}],
     ["dom_type", { tab: 3, ref: "s5", text: "hello" }, "type", { tabId: 3, ref: "s5", text: "hello" }],
     ["dom_type", { tab: 3, ref: "s5", text: "hello", mode: "replace" }, "type", { tabId: 3, ref: "s5", text: "hello", mode: "replace" }],
     ["dom_select_option", { tab: 3, ref: "s5", value: "2" }, "select_option", { tabId: 3, ref: "s5", value: "2" }],
@@ -122,6 +127,7 @@ describe("browser MCP tool → wire command mapping", () => {
       "tab_close",
       "dom_snapshot",
       "dom_click",
+      "dom_scroll",
       "dom_type",
       "dom_select_option",
       "dom_set_checked",

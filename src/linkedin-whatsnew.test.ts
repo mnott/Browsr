@@ -6,6 +6,17 @@ import * as w from "../scripts/linkedin-whatsnew-parse.mjs";
 const now = new Date(Date.UTC(2026, 11, 2));
 const signedOut = { text: "Sign in\nEmail\nPassword\nJoin LinkedIn", url: "https://www.linkedin.com/authwall" };
 
+describe("snapshot nextStep", () => {
+  const base = { maxLoads: 5, emptyScrolls: 0 };
+  it("continues on new rows, stops after 2 empty scrolls and at MAX_LOADS", () => {
+    expect(w.nextStep({ ...base, loads: 0, rowsBefore: 0, rowsNow: 9 })).toMatchObject({ go: true, emptyScrolls: 0 });
+    expect(w.nextStep({ ...base, loads: 1, rowsBefore: 9, rowsNow: 19 })).toMatchObject({ go: true, emptyScrolls: 0 });
+    expect(w.nextStep({ ...base, loads: 2, rowsBefore: 19, rowsNow: 19 })).toMatchObject({ go: true, emptyScrolls: 1 });
+    expect(w.nextStep({ ...base, loads: 3, rowsBefore: 19, rowsNow: 19, emptyScrolls: 1 }).stop).toMatch(/2 scrolls/);
+    expect(w.nextStep({ ...base, loads: 5, rowsBefore: 19, rowsNow: 29 }).stop).toBe("MAX_LOADS 5");
+  });
+});
+
 describe("linkedin whats-new parsers", () => {
   it("parses connections with absolute and relative dates", () => {
     const r = w.parseConnections("Ann Example\nEngineer\nConnected on December 1, 2026\nMessage\nBob Sample\nConnected 3 days ago", now);

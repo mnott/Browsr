@@ -19,6 +19,7 @@ import { buildSnapshot } from "./snapshot.js";
 import {
   walkDom,
   clickByPath,
+  scrollByPath,
   typeByPath,
   selectOptionByPath,
   setCheckedByPath,
@@ -42,13 +43,13 @@ const HOST_NAME = "com.browsr.bridge";
  * showed new files on disk while serving old bytes.
  */
 export const VERSION = chrome.runtime.getManifest().version;
-export const BUILD = "2026-12-01.1";
+export const BUILD = "2026-12-16.1";
 
 /** Wire commands this build answers — the version command reports this list. */
 const COMMANDS = [
   "list_tabs", "open_tab", "select_tab", "close_tab", "snapshot", "click", "type",
   "select_option", "set_checked", "press", "page_text", "eval", "screenshot", "console_logs", "version",
-  "dom_attr", "dom_images",
+  "dom_attr", "dom_images", "scroll", "reload",
 ];
 
 /** @type {chrome.runtime.Port|null} */
@@ -278,6 +279,19 @@ async function handleCommand(command, p) {
       if (r?.error) throw new Error(r.error);
       return { clicked: true, ref: String(p.ref), x: r.x, y: r.y };
     }
+
+    case "scroll": {
+      const tabId = Number(p.tabId);
+      const path = p.ref === undefined || p.ref === null ? null : resolveRefPath(tabId, String(p.ref));
+      const r = await execScript(tabId, scrollByPath, [path]);
+      if (r?.error) throw new Error(r.error);
+      return { scrolled: true, y: r.y };
+    }
+
+    case "reload":
+      // Reply first; the reload drops the service worker and the native port.
+      setTimeout(() => chrome.runtime.reload(), 300);
+      return { reloading: true };
 
     case "type": {
       const tabId = Number(p.tabId);

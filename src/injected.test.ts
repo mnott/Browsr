@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import {
   walkDom,
   clickByPath,
+  scrollByPath,
   typeByPath,
   selectOptionByPath,
   setCheckedByPath,
@@ -340,6 +341,31 @@ describe("clickByPath", () => {
     const r = clickByPath([0, 1, 2]); // after script(0) and button(1)
     expect(r.clicked).toBe(true);
     expect(custom.events).toEqual(["pointerdown", "pointerup", "click"]); // exactly one click
+  });
+});
+
+describe("scrollByPath", () => {
+  it("scrolls the element at a path into view without clicking it", () => {
+    const before = page.anchor.clicked;
+    const calls: unknown[] = [];
+    (page.anchor as unknown as Record<string, unknown>).scrollIntoView = (o: unknown) => calls.push(o);
+    const r = scrollByPath([0, 0]);
+    expect(r.scrolled).toBe(true);
+    expect(calls).toEqual([{ block: "end" }]);
+    expect(page.anchor.clicked).toBe(before);
+  });
+
+  it("reports stale paths like click", () => {
+    expect(scrollByPath([9, 9])).toMatchObject({ scrolled: false, error: "stale ref — take a new snapshot" });
+  });
+
+  it("without a path scrolls the document scroller to the bottom", () => {
+    const doc = page.document as Record<string, unknown>;
+    const se = { scrollTop: 0, scrollHeight: 5000 };
+    doc.scrollingElement = se;
+    expect(scrollByPath(null)).toEqual({ scrolled: true, y: 5000 });
+    expect(se.scrollTop).toBe(5000);
+    delete doc.scrollingElement;
   });
 });
 

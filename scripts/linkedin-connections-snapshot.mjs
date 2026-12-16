@@ -1,6 +1,6 @@
 // Headline snapshot of all 1st-degree connections (change signal without profile visits). LinkedIn's data export no longer
 // carries Company/Position (since 2026-12), so the connections list page (name + headline + "Connected on") is read instead:
-// one tab, "Show more results" clicked repeatedly (bridge ops: open_tab, page_text, snapshot, dom_attr, click, close_tab; no scroll op exists).
+// one tab, last profile link scrolled into view repeatedly (infinite list; bridge ops: open_tab, page_text, snapshot, dom_attr, scroll, close_tab; click only if a "Show more results" button exists).
 // Output: <vault>/_sources/linkedin-export/Headlines-YYYY-MM-DD.csv (local date), Connections.csv shape (Position = headline, Company/Email empty).
 // Log: <vault>/_sources/linkedin-experience/_snapshot.log (loads, rows, stop reason).
 // Budget choice: takeBudget() is the PROFILE-visit daily cap (default 100, 2-3 min pacing). ~1800 connections need up to 80 loads on a
@@ -13,7 +13,7 @@ import { writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { paceConfig, paceDelayMs, acquireLock, localDate } from "./linkedin-pace.mjs";
-import { PAGES, guardCheck, profileLinks, slugOf, parseConnectionRows, connectionsCsv } from "./linkedin-whatsnew-parse.mjs";
+import { PAGES, guardCheck, profileLinks, slugOf, parseConnectionRows, connectionsCsv, nextStep } from "./linkedin-whatsnew-parse.mjs";
 
 const VAULT = process.env.ROLODEX_VAULT;
 if (!VAULT) { console.error("set ROLODEX_VAULT"); process.exit(2); }
@@ -30,7 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (DRY) {
   console.log("plan (nothing opened, nothing written):");
-  console.log(`  open ${PAGES.connections}, read rows, click "Show more results" up to ${MAX_LOADS} times until no new rows`);
+  console.log(`  open ${PAGES.connections}, read rows, scroll up to ${MAX_LOADS} times until 2 scrolls add no rows`);
   console.log(`  pacing: ${cfg.minS}-${cfg.maxS}s between loads; no takeBudget (profile cap untouched)`);
   console.log(`  write ${CSV}`);
   console.log(`  log   ${LOG}`);
@@ -44,7 +44,7 @@ if (!lock.ok) { console.error(`locked by ${JSON.stringify(lock.holder)}`); proce
 
 const bc = await connect();
 const urlByLabel = new Map();
-let tab, loads = 0, rows = [], stop = "", code = 0;
+let tab, loads = 0, rows = [], stop = "", code = 0, emptyScrolls = 0, lastRef;
 const MORE = /- (?:button|link) "(?:Show more results|Load more|Show more)[^"]*" \[ref=(\w+)[\s\]]/i;
 
 async function readAll() {
@@ -53,7 +53,9 @@ async function readAll() {
   if (g) return { g };
   const snap = await bc.send("snapshot", { tabId: tab });
   const links = [];
+  let lastLinkRef;
   for (const l of profileLinks(snap.yaml, 600)) {
+    lastLinkRef = l.ref;
     if (!urlByLabel.has(l.label)) {
       const a = await bc.send("dom_attr", { tabId: tab, ref: l.ref, attrs: ["href"] });
       const sl = slugOf(a?.attrs?.href);
@@ -61,7 +63,7 @@ async function readAll() {
     }
     links.push({ label: l.label, url: urlByLabel.get(l.label) });
   }
-  return { text: String(pt.text ?? pt ?? ""), links, more: MORE.exec(String(snap.yaml ?? ""))?.[1] };
+  return { text: String(pt.text ?? pt ?? ""), links, lastRef: lastLinkRef, more: MORE.exec(String(snap.yaml ?? ""))?.[1] };
 }
 
 try {
@@ -74,11 +76,13 @@ try {
     const before = rows.length;
     const parsed = parseConnectionRows(page.text, page.links);
     if (parsed.length >= rows.length) rows = parsed;
-    if (loads > 0 && rows.length <= before) { stop = "no new rows"; break; }
-    if (!page.more) { stop = "no more button"; break; }
-    if (loads >= MAX_LOADS) { stop = `MAX_LOADS ${MAX_LOADS}`; break; }
+    const step = nextStep({ loads, maxLoads: MAX_LOADS, rowsBefore: before, rowsNow: rows.length, emptyScrolls });
+    emptyScrolls = step.emptyScrolls;
+    if (step.stop) { stop = step.stop; break; }
     await sleep(paceDelayMs(cfg));
-    await bc.send("click", { tabId: tab, ref: page.more });
+    // Infinite list: scroll the last profile link to the end of the viewport (no click); the button is only a fallback.
+    if (page.more) await bc.send("click", { tabId: tab, ref: page.more });
+    else await bc.send("scroll", page.lastRef ? { tabId: tab, ref: page.lastRef } : { tabId: tab });
     loads++;
     await sleep(4000);
   }

@@ -141,6 +141,24 @@ export const BROWSER_TOOLS: BrowserToolDef[] = [
     toParams: (a) => ({ tabId: a.tab, ref: a.ref }),
   },
   {
+    name: "dom_scroll",
+    description:
+      "Scroll without clicking or focusing: with a ref from the latest dom_snapshot, scrolls that element to the end of the viewport " +
+      "(loads more rows of infinite lists); without a ref, scrolls the page and its scrollable containers to the bottom.",
+    shape: { tab: tabSchema, ref: z.string().optional().describe("Ref id from dom_snapshot; omit to scroll to the bottom.") },
+    command: "scroll",
+    toParams: (a) => (a.ref === undefined ? { tabId: a.tab } : { tabId: a.tab, ref: a.ref }),
+  },
+  {
+    name: "extension_reload",
+    description:
+      "Reload the browsr Chrome extension (chrome.runtime.reload) so a new build takes effect without chrome://extensions. " +
+      "The bridge reconnects by itself a few seconds later.",
+    shape: {},
+    command: "reload",
+    toParams: () => ({}),
+  },
+  {
     name: "dom_type",
     description:
       "Focus an element by its [ref=sN] and type text into it (inserts at the caret, works in SPAs). " +
