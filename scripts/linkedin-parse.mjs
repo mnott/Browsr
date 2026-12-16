@@ -12,6 +12,14 @@ export function normName(s) {
     .trim();
 }
 
+/** True when a dom_snapshot link label is a person's name: exact match, or the name followed by more text
+ * (current label shape: "<Name> <headline>" or "<Name>’s profile picture, open to work"). */
+export function labelMatchesName(label, name) {
+  const l = normName(label), n = normName(name);
+  if (!l || !n) return false;
+  return l === n || l.startsWith(`${n} `);
+}
+
 /** Canonical https://www.linkedin.com/in/<slug>/ or null. */
 export function profileSlug(href) {
   const m = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?linkedin\.com\/in\/([^/?#\s]+)/i.exec(String(href ?? "").trim());
@@ -266,6 +274,12 @@ function selfcheck() {
   const ev = parseItem(listItems(["- listitem:", '  - link "Ana Beispiel Ana Beispiel , &" [ref=s1]', '  - text: "• 2nd"', "  - text: Lead | Acme Switzerland - Consulting"].join("\n"))[0]);
   eq("ev-name", ev.name, "Ana Beispiel");
   eq("ev-match", matchResult({ name: "Ana Beispiel", company: "Acme Invent" }, [{ ...ev, url: "u1" }, { name: "Ana Beispiel", headline: "Other Co", url: "u2" }])?.url, "u1");
+  eq("label-exact", labelMatchesName("Jose Beispiel", "Jose Beispiel"), true);
+  eq("label-headline", labelMatchesName("Jose Beispiel Head of Things at Acme", "Jose Beispiel"), true);
+  eq("label-picture", labelMatchesName("Jose Beispiel’s profile picture, open to work", "Jose Beispiel"), true);
+  eq("label-diacritics", labelMatchesName("Jelena Petrović Software Engineer", "Jelena Petrovic"), true);
+  eq("label-prefix-negative", labelMatchesName("Annabel Smith Founder", "Anna"), false);
+  eq("label-empty", labelMatchesName("", "Anna"), false);
   if (bad) { console.error(`${bad} failed`); process.exit(1); }
   console.log("selfcheck ok");
 }

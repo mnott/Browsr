@@ -11,7 +11,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, ex
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { normName } from "./linkedin-parse.mjs";
+import { normName, labelMatchesName } from "./linkedin-parse.mjs";
 import { connect, SIGNED_OUT_EXIT } from "./linkedin-people.mjs";
 import { parseCard } from "./rolodex-candidates.mjs";
 import { paceConfig, paceDelayMs, takeBudget, acquireLock } from "./linkedin-pace.mjs";
@@ -124,7 +124,7 @@ try {
     log(`connections: ${found.length} on page, ${news.length} new`);
     let created = 0;
     for (const c of news) {
-      const link = p1.links.find((l) => normName(l.label) === normName(c.name));
+      const link = p1.links.find((l) => labelMatchesName(l.label, c.name));
       const url = link?.url ?? "";
       const key = `conn:${slugOf(url) || normName(c.name)}`;
       const h = lineHash(key, c.when);
@@ -136,7 +136,7 @@ try {
           if (url && slugOf(m.card.linkedinUrl) !== slugOf(url)) { rolodex(["linkedin", "set", "--vault", VAULT, "--file", m.card.file, "--url", url]); log(`connection linked: ${slugOf(url)}`); }
           else log(`connection known: ${slugOf(url) || normName(c.name)}`);
         } else if (m.ambiguous) { log(`connection ambiguous name, skipped: ${slugOf(url)}`); continue; }
-        else if (!url) { log("connection without profile url, skipped"); continue; }
+        else if (!url) { log(`connection without profile url, skipped: ${c.name}`); continue; }
         else if (created >= MAX_NEW_CARDS || !budget()) { log(`new card deferred: ${slugOf(url)}`); clean = false; continue; }
         else { created++; log(`new card (${createCard(c.name, url, c.when)}): ${slugOf(url)}`); }
         fresh.push(h);
