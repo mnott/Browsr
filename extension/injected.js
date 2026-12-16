@@ -100,6 +100,38 @@ export function walkDom() {
 }
 
 /**
+ * Scrolls without clicking or focusing. With a path: scrollIntoView({block:"end"})
+ * on that element. Without: the document scroller and every scrollable
+ * descendant of the page go to the bottom (infinite lists scroll in inner
+ * containers). Returns { scrolled: true, y }.
+ */
+export function scrollByPath(path) {
+  if (path !== null && path !== undefined) {
+    let el = document.documentElement;
+    if (!el) return { scrolled: false, error: "stale ref — take a new snapshot" };
+    for (const i of path) {
+      const next = el.children[i];
+      if (!next) return { scrolled: false, error: "stale ref — take a new snapshot" };
+      el = next;
+    }
+    if (!el || el.nodeType !== 1) return { scrolled: false, error: "stale ref — take a new snapshot" };
+    el.scrollIntoView({ block: "end" });
+    const r = el.getBoundingClientRect();
+    return { scrolled: true, y: r.y };
+  }
+  const root = document.scrollingElement || document.documentElement;
+  if (root) root.scrollTop = root.scrollHeight;
+  const all = document.querySelectorAll ? document.querySelectorAll("*") : [];
+  for (const n of all) {
+    if (n !== root && n.scrollHeight > n.clientHeight + 1) {
+      const oy = getComputedStyle(n).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") n.scrollTop = n.scrollHeight;
+    }
+  }
+  return { scrolled: true, y: root ? root.scrollTop : 0 };
+}
+
+/**
  * Clicks the element at a snapshot path: scrollIntoView, then the element's
  * own click(); a pointerdown/pointerup/click dispatch is the fallback for
  * elements that do not implement click(). Exactly one click fires either way.

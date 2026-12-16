@@ -258,8 +258,10 @@ const manifestVersion = JSON.parse(
   readFileSync(fileURLToPath(new URL("../extension/manifest.json", import.meta.url)), "utf8")
 ) as { version: string };
 
+let reloadCalls = 0;
 g.chrome = {
   runtime: {
+    reload: () => { reloadCalls++; },
     getManifest: () => ({ version: manifestVersion.version }),
     connectNative: (_name: string) => {
       connectNativeAttempts++;
@@ -663,8 +665,15 @@ describe("version instrumentation", () => {
     expect(reply).toMatchObject({ id: 50, ok: true, result: { version: VERSION, build: BUILD } });
     const commands = (reply.result as { commands: string[] }).commands;
     expect(commands).toEqual(expect.arrayContaining([
-      "snapshot", "click", "type", "select_option", "set_checked", "press", "page_text", "eval", "version", "dom_attr", "dom_images",
+      "snapshot", "click", "type", "select_option", "set_checked", "press", "page_text", "eval", "version", "dom_attr", "dom_images", "scroll", "reload",
     ]));
+  });
+
+  it("reload replies ok, then reloads the extension", async () => {
+    const reply = await sendCommand({ id: 53, command: "reload" });
+    expect(reply).toMatchObject({ id: 53, ok: true, result: { reloading: true } });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(reloadCalls).toBe(1);
   });
 
   it("every dom_snapshot self-reports the code version as its first line", async () => {

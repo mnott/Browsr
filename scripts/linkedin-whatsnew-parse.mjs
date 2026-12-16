@@ -76,6 +76,14 @@ export function profileLinks(yaml, maxLen = 80) {
   return out;
 }
 
+/** Snapshot loop decision. emptyScrolls = consecutive scrolls that added no rows so far. -> {stop, emptyScrolls} | {go:true, emptyScrolls} */
+export function nextStep({ loads, maxLoads, rowsBefore, rowsNow, emptyScrolls }) {
+  const empty = loads > 0 && rowsNow <= rowsBefore ? emptyScrolls + 1 : 0;
+  if (empty >= 2) return { stop: "no new rows after 2 scrolls", emptyScrolls: empty };
+  if (loads >= maxLoads) return { stop: `MAX_LOADS ${maxLoads}`, emptyScrolls: empty };
+  return { go: true, emptyScrolls: empty };
+}
+
 /** Connections page text + resolved links [{label,url}] -> [{name,url,headline,connectedOn}] deduped by slug (repeated "load more" text yields each person once).
  * Headline = the line after the name in the block ending in "Connected ...", else the label text after the name. Rows without a profile url are dropped. */
 export function parseConnectionRows(text, links = [], now = new Date()) {
