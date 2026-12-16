@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 // @ts-expect-error plain mjs script module
 import { historyAddedDate, parseCard, selectCandidates, retiredSlugs, orderSearch } from "../scripts/rolodex-candidates.mjs";
 
@@ -33,11 +33,68 @@ describe("rolodex-enrich candidate selection", () => {
     expect(r.search).toEqual([]);
     expect(r.extra).toEqual([{ slug: "bb-slug", key: "b.md", card: cards[1] }]);
   });
+  it("refresh: a card with experience is re-crawled only when listed", () => {
+    const r = selectCandidates(cards, {});
+    expect(r.extra.map((e: { key: string }) => e.key)).toEqual(["b.md"]);
+    const withRefresh = selectCandidates(cards, { refresh: new Set(["c.md"]) });
+    expect(withRefresh.extra.map((e: { key: string; changed?: boolean }) => `${e.key}${e.changed ? "(changed)" : ""}`)).toEqual(["b.md", "c.md(changed)"]);
+    expect(withRefresh.extra[0]).not.toHaveProperty("changed");
+    // listed by `out` key too
+    const keyed = cards.map((c: { file: string }) => ({ ...c, out: c.file.replace(".md", "-key") }));
+    expect(selectCandidates(keyed, { refresh: new Set(["c-key"]) }).extra.map((e: { key: string; changed?: boolean }) => `${e.key}${e.changed ? "(changed)" : ""}`)).toEqual(["b-key", "c-key(changed)"]);
+  });
+  it("refresh never adds a card without linkedin", () => {
+    const r = selectCandidates(cards, { refresh: new Set(["a.md", "d.md"]) });
+    expect(r.extra.map((e: { key: string }) => e.key)).toEqual(["b.md"]);
+    expect(r.search.map((c: { file: string }) => c.file)).toEqual(["a.md", "d.md"]);
+  });
   it("retiredSlugs reads scalar and list linkedin_old", () => {
     expect(retiredSlugs("name: X\nlinkedin_old: https://www.linkedin.com/in/Old-One/")).toEqual(["old-one"]);
     expect(retiredSlugs("linkedin_old:\n  - https://www.linkedin.com/in/a-1/\n  - \"https://www.linkedin.com/in/B-2\"\nother: x")).toEqual(["a-1", "b-2"]);
     expect(retiredSlugs("name: X")).toEqual([]);
     expect(card("name: X\nlinkedin_old: https://www.linkedin.com/in/z-9/").retiredSlugs).toEqual(["z-9"]);
+  });
+});
+
+// @ts-expect-error plain mjs script module
+import { readRefresh, clearRefresh, dropRefreshed, parseRefresh } from "../scripts/rolodex-refresh.mjs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+describe("_refresh.txt", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "refresh-")); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  const p = () => join(dir, "_refresh.txt");
+
+  it("missing file is an empty set", () => {
+    expect(readRefresh(dir)).toEqual([]);
+    expect(clearRefresh(dir, "@ A A.md")).toEqual([]);
+  });
+  it("parses one card per line, blanks dropped", () => {
+    writeFileSync(p(), "@ A A.md\n\n@ B B.md\r\n");
+    expect(readRefresh(dir)).toEqual(["@ A A.md", "@ B B.md"]);
+    expect(parseRefresh("\n")).toEqual([]);
+  });
+  it("a successful fetch removes only that line, others keep their order", () => {
+    writeFileSync(p(), "@ A A.md\n@ B B.md\n@ C C.md\n");
+    expect(clearRefresh(dir, "@ B B.md")).toEqual(["@ A A.md", "@ C C.md"]);
+    expect(readFileSync(p(), "utf8")).toBe("@ A A.md\n@ C C.md\n");
+  });
+  it("the file is deleted when the last line goes", () => {
+    writeFileSync(p(), "@ B B.md\n");
+    expect(clearRefresh(dir, "@ B B.md")).toEqual([]);
+    expect(existsSync(p())).toBe(false);
+  });
+  it("an unknown card leaves the list untouched", () => {
+    writeFileSync(p(), "@ A A.md\n");
+    expect(clearRefresh(dir, "@ Z Z.md")).toEqual(["@ A A.md"]);
+    expect(readFileSync(p(), "utf8")).toBe("@ A A.md\n");
+  });
+  it("dropRefreshed matches by basename and by out key", () => {
+    expect(dropRefreshed("Contacts/@ A A.md\n@ B B.md\n", ["@ A A.md"])).toBe("@ B B.md\n");
+    expect(dropRefreshed("@ A A.md\n", ["@ A A.md", "@ B B.md"])).toBe("");
   });
 });
 
