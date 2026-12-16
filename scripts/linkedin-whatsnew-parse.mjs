@@ -2,7 +2,7 @@
 // Read-only by construction: parsers return data only, never actions. Self-check: node scripts/linkedin-whatsnew-parse.mjs
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { normName, profileSlug } from "./linkedin-parse.mjs";
+import { normName, profileSlug, labelMatchesName } from "./linkedin-parse.mjs";
 import { STOP, isSignedOut } from "./linkedin-people.mjs";
 
 export const PAGES = {
@@ -67,13 +67,53 @@ export function parseConnections(text, now = new Date()) {
 }
 
 /** Links from a snapshot yaml: [{label, ref}] (labels cleaned of trailing "View ..." / bullets). */
-export function profileLinks(yaml) {
+export function profileLinks(yaml, maxLen = 80) {
   const out = [];
   for (const m of String(yaml ?? "").matchAll(/- link "((?:[^"\\]|\\.)*)" \[ref=(\w+)[\s\]]/g)) {
     const label = m[1].replace(/\\"/g, '"').replace(/\s+View .*$/s, "").replace(/['’]s profile.*$/i, "").replace(/\s*[•·].*$/s, "").trim();
-    if (label && label.length < 80 && !CONN_NOISE.test(label)) out.push({ label, ref: m[2] });
+    if (label && label.length < maxLen && !CONN_NOISE.test(label)) out.push({ label, ref: m[2] });
   }
   return out;
+}
+
+/** Connections page text + resolved links [{label,url}] -> [{name,url,headline,connectedOn}] deduped by slug (repeated "load more" text yields each person once).
+ * Headline = the line after the name in the block ending in "Connected ...", else the label text after the name. Rows without a profile url are dropped. */
+export function parseConnectionRows(text, links = [], now = new Date()) {
+  const ls = lines(text);
+  const out = [], seen = new Set(), used = new Set();
+  let from = 0;
+  ls.forEach((l, i) => {
+    if (!/^Connected\b/i.test(l)) return;
+    const block = ls.slice(from, i).filter((x) => !CONN_NOISE.test(x));
+    from = i + 1;
+    const ni = block.findIndex(looksName);
+    if (ni < 0) return;
+    const name = block[ni];
+    const ok = (k, j) => labelMatchesName(k.label, name) && slugOf(k.url) && !used.has(j);
+    let idx = links.findIndex(ok);
+    if (idx < 0) idx = links.findIndex((k) => labelMatchesName(k.label, name) && slugOf(k.url));
+    if (idx < 0) return;
+    const link = links[idx];
+    used.add(idx);
+    const slug = slugOf(link.url);
+    if (seen.has(slug)) return;
+    seen.add(slug);
+    const headline = block[ni + 1] ?? String(link.label).trim().slice(name.length).trim();
+    out.push({ name, url: `https://www.linkedin.com/in/${slug}/`, headline, connectedOn: parseWhen(l, now) });
+  });
+  return out;
+}
+
+const csvCell = (v) => { const s = String(v ?? ""); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+/** Rows -> CSV in LinkedIn's Connections.csv shape (Position = headline; Company and Email empty). */
+export function connectionsCsv(rows) {
+  const head = "First Name,Last Name,URL,Email Address,Company,Position,Connected On";
+  const body = rows.map((r) => {
+    const i = r.name.indexOf(" ");
+    const [first, last] = i < 0 ? [r.name, ""] : [r.name.slice(0, i), r.name.slice(i + 1)];
+    return [first, last, r.url, "", "", r.headline, r.connectedOn].map(csvCell).join(",");
+  });
+  return [head, ...body].join("\n") + "\n";
 }
 
 /** Pending invitations text -> [{name, headline}]; LIST only. Blocks end at an "Ignore" line. */

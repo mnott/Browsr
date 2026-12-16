@@ -38,4 +38,29 @@ describe("linkedin whats-new parsers", () => {
     expect(ops.length).toBeGreaterThan(0);
     for (const o of ops) expect(["open_tab", "page_text", "snapshot", "dom_attr", "close_tab"]).toContain(o);
   });
+
+  it("parses connection rows: name, headline, dedupe by slug, diacritics, csv quoting", () => {
+    const text = ["Connections", "2 connections", "Person Alpha", "Role at Example Co", "Connected on December 1, 2026", "Message",
+      "Jelena Petrović", 'Head of "Things", Example Co', "Connected 3 days ago", "Message",
+      "Person Alpha", "Role at Example Co", "Connected on December 1, 2026"].join("\n");
+    const links = [
+      { label: "Person Alpha", url: "https://www.linkedin.com/in/person-alpha/" },
+      { label: "Jelena Petrović Head of Things", url: "https://www.linkedin.com/in/jelena-petrovic/" },
+      { label: "Person Alpha", url: "https://www.linkedin.com/in/person-alpha/" },
+    ];
+    const rows = w.parseConnectionRows(text, links, now);
+    expect(rows).toEqual([
+      { name: "Person Alpha", url: "https://www.linkedin.com/in/person-alpha/", headline: "Role at Example Co", connectedOn: "2026-12-01" },
+      { name: "Jelena Petrović", url: "https://www.linkedin.com/in/jelena-petrovic/", headline: 'Head of "Things", Example Co', connectedOn: "2026-11-29" },
+    ]);
+    expect(w.connectionsCsv(rows)).toBe(
+      "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n" +
+      "Person,Alpha,https://www.linkedin.com/in/person-alpha/,,,Role at Example Co,2026-12-01\n" +
+      'Jelena,Petrović,https://www.linkedin.com/in/jelena-petrovic/,,,"Head of ""Things"", Example Co",2026-11-29\n');
+  });
+  it("profile picture labels are not rows and long headline labels are kept", () => {
+    const yaml = '- link "Person Alpha’s profile picture" [ref=s1]\n- link "Person Alpha ' + "Role at Example Co ".repeat(8).trim() + '" [ref=s2]';
+    expect(w.profileLinks(yaml, 400).map((l: { ref: string }) => l.ref)).toEqual(["s1", "s2"]);
+    expect(w.parseConnectionRows("Person Alpha profile photo\nConnected 1 day ago", [{ label: "Person Alpha’s profile picture", url: "" }], now)).toEqual([]);
+  });
 });
