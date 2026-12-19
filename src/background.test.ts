@@ -218,8 +218,8 @@ interface MockPort {
 }
 
 const tabsFixture = [
-  { id: 10, title: "Search", url: "https://example.com/search", active: true, windowId: 1 },
-  { id: 11, title: "Docs", url: "https://example.com/docs", active: false, windowId: 1 },
+  { id: 10, title: "Search", url: "https://example.com/search", active: true, windowId: 1, status: "complete" },
+  { id: 11, title: "Docs", url: "https://example.com/docs", active: false, windowId: 1, status: "loading" },
 ];
 
 const connectNativeCalls: MockPort[] = [];
@@ -471,6 +471,7 @@ describe("full bridge loop (WS → host → NM → handler → reply)", () => {
         url: t.url,
         active: t.active,
         windowId: t.windowId,
+        status: t.status,
       })),
     });
   }, 15000);
