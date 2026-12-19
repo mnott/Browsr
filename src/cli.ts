@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -663,8 +664,16 @@ function main(): void {
 
 // Run only when executed as a script, so the test suite can import the
 // functions above without triggering the CLI dispatch.
-const isMain =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+// Compare real paths: argv[1] may be a symlink (~/dev, npm global bin).
+function detectMain(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href;
+  }
+}
+const isMain = detectMain();
 
 if (isMain) main();

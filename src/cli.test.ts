@@ -318,6 +318,17 @@ describe("launcher repair and worktree refusal (2026-11-29 incident)", () => {
   });
 });
 
+describe("entry detection through symlinks", () => {
+  it("runs main() when started via a symlinked directory", () => {
+    const real = makeFakePackage(join(tmp, "pkg"));
+    const link = join(tmp, "link");
+    symlinkSync(real, link);
+    const r = runCli(link, ["--help"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/Usage/);
+  });
+});
+
 describe("install messaging contract", () => {
   it("tells the user to restart Chrome — manifests are read only at startup", () => {
     expect(RESTART_CHROME_NOTE).toMatch(/Restart Chrome/);
