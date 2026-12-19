@@ -212,6 +212,9 @@ async function handleCommand(command, p) {
         url: t.url ?? "",
         active: !!t.active,
         windowId: t.windowId,
+        // Load status ("loading" | "complete"), so batch readers can poll
+        // list_tabs until a freshly opened tab finished loading.
+        status: t.status ?? "",
       }));
     }
 

@@ -26,6 +26,13 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { BridgeClient } from "./bridge-client.js";
+import {
+  FETCH_TEXT_USAGE,
+  parseFetchTextArgs,
+  runFetchText,
+  type FetchTextOptions,
+} from "./fetch-text.js";
 
 export const HOST_NAME = "com.browsr.bridge";
 const MANIFEST_NAME = `${HOST_NAME}.json`;
@@ -530,6 +537,9 @@ Usage:
                                                  register the MCP server
   browsr uninstall [options]                     remove both registrations
   browsr status [options]                        show what is registered and where
+  browsr fetch-text --in <urls.txt> --out <results.jsonl> [options]
+                                                 read page text from a list of
+                                                 URLs in background tabs
 
 Options:
   --extension-id <id>   32-char unpacked-extension id (required for install)
@@ -540,6 +550,9 @@ Options:
   --allow-worktree      allow installing from a PAI worker worktree (deliberate
                         tests only; normally refused — see the install output)
   -h, --help            this help
+
+fetch-text options:
+${FETCH_TEXT_USAGE}
 
 The MCP server itself is started by your MCP client, not by hand.
 
@@ -571,9 +584,45 @@ After install:
 ${RESTART_CHROME_NOTE}
 Then restart Claude Code to pick up the tools.`;
 
+/** fetch-text runs asynchronously and exits with its own status codes. */
+async function runFetchTextCommand(argv: string[]): Promise<void> {
+  let parsed: FetchTextOptions & { help?: boolean };
+  try {
+    parsed = parseFetchTextArgs(argv.filter((a) => a !== "fetch-text"));
+  } catch (e: any) {
+    process.stderr.write(`browsr: ${e.message}\n\n${FETCH_TEXT_USAGE}\n`);
+    process.exit(1);
+  }
+  if (parsed.help) {
+    console.log(FETCH_TEXT_USAGE);
+    return;
+  }
+  const client = new BridgeClient();
+  const run = await runFetchText(parsed, client);
+  if (run.stopped) {
+    process.stderr.write(
+      `browsr: bridge unreachable — stopped after ${run.results.length} result(s): ${run.error}\n`
+    );
+    process.exit(1);
+  }
+  client.close();
+}
+
 function main(): void {
   const command = process.argv[2];
   const args = process.argv.slice(3);
+
+  // fetch-text has its own flag set (--in/--out/...), which parseOptions does
+  // not know — parse it BEFORE parseOptions ever sees the args.
+  if (command === "fetch-text") {
+    runFetchTextCommand(args)
+      .then(undefined, (e: any) => {
+        console.error(c.bad(e.message));
+        process.exit(1);
+      });
+    return;
+  }
+
   const opts = parseOptions(args.filter((a) => a !== command));
 
   try {
